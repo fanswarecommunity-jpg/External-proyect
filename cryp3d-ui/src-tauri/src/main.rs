@@ -84,6 +84,14 @@ async fn latest_release() -> Result<GithubRelease, String> {
                 .ok_or_else(|| format!("GitHub API rate limit: HTTP {status}, remaining={remaining}, reset={reset}, retry-after={retry_after}. {body}"))?
                 .to_string();
 
+            // GitHub now loads the asset list lazily, so the plain release page has no .exe links.
+            // The "expanded_assets" fragment contains them.
+            let assets_url = format!("https://github.com/fanswarecommunity-jpg/External-proyect/releases/expanded_assets/{tag}");
+            let html = match client.get(&assets_url).send().await {
+                Ok(r) if r.status().is_success() => r.text().await.unwrap_or(html),
+                _ => html,
+            };
+
             let asset_pattern = regex::Regex::new(
                 r#"href="(/fanswarecommunity-jpg/External-proyect/releases/download/[^"]+?\.exe(?:\?[^"]*)?)""#
             ).map_err(|e| format!("Could not initialize release-page parser: {e}"))?;
@@ -97,6 +105,12 @@ async fn latest_release() -> Result<GithubRelease, String> {
                         assets.push(GithubAsset { name, browser_download_url: url });
                     }
                 }
+            }
+            // Last resort: the installer name produced by the release workflow is predictable.
+            if assets.is_empty() {
+                let version = tag.trim_start_matches(|c| c == 'v' || c == 'V');
+                let name = format!("Cryp3d_{version}_x64-setup.exe");
+                assets.push(GithubAsset { browser_download_url: format!("{RELEASE_DOWNLOAD_PREFIX}{tag}/{name}"), name });
             }
             return Ok(GithubRelease { tag_name: tag, html_url: final_url, draft: false, prerelease: false, assets });
         }
