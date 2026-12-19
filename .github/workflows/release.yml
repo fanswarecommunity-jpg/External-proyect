@@ -1,0 +1,47 @@
+name: Build and Release Cryp3d
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (must match the version in tauri.conf.json, e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    name: Build Windows installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build Tauri app and publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: cryp3d-ui/src-tauri
+          tagName: ${{ inputs.tag || github.ref_name }}
+          releaseName: Cryp3d ${{ inputs.tag || github.ref_name }}
+          releaseBody: |
+            ## Cryp3d ${{ inputs.tag || github.ref_name }}
+
+            Windows x64 installer for Cryp3d.
+
+            Download the `.exe` installer from the assets below.
+          releaseDraft: false
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc --bundles nsis
