@@ -12,6 +12,7 @@ use tauri::{
 const MAIN_WINDOW: &str = "main";
 const RELEASE_API: &str = "https://api.github.com/repos/fanswarecommunity-jpg/External-proyect/releases/latest";
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/fanswarecommunity-jpg/External-proyect/releases/download/";
+const RELEASE_PAGE: &str = "https://github.com/fanswarecommunity-jpg/External-proyect/releases/latest";
 
 #[derive(Deserialize)]
 struct GithubRelease {
@@ -38,21 +39,71 @@ struct UpdateInfo {
 }
 
 async fn latest_release() -> Result<GithubRelease, String> {
-    let response = reqwest::Client::builder()
-        .user_agent("Cryp3d-Updater")
+    let client = reqwest::Client::builder()
+        .user_agent("Cryp3d-Updater/1.0")
+        .redirect(reqwest::redirect::Policy::limited(10))
         .build()
-        .map_err(|e| format!("Could not initialize updater: {e}"))?
-        .get(RELEASE_API)
+        .map_err(|e| format!("Could not initialize updater: {e}"))?;
+
+    // Primary source: GitHub's structured Releases API.
+    let response = client.get(RELEASE_API)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send().await
         .map_err(|e| format!("Could not contact GitHub: {e}"))?;
 
-    if !response.status().is_success() {
-        return Err(format!("GitHub returned HTTP {}", response.status()));
+    if response.status().is_success() {
+        return response.json::<GithubRelease>().await
+            .map_err(|e| format!("GitHub returned an invalid release response: {e}"));
     }
-    response.json::<GithubRelease>().await
-        .map_err(|e| format!("Could not read the latest GitHub release: {e}"))
+
+    let status = response.status();
+    let remaining = response.headers().get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok()).unwrap_or("unknown").to_string();
+    let reset = response.headers().get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok()).unwrap_or("unknown").to_string();
+    let retry_after = response.headers().get("retry-after")
+        .and_then(|v| v.to_str().ok()).unwrap_or("unknown").to_string();
+    let body = response.text().await.unwrap_or_default();
+    let body = body.chars().take(500).collect::<String>();
+
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Err("There are no published GitHub Releases yet (HTTP 404).".into());
+    }
+
+    // Fallback: the public releases page can work when anonymous API quota is exhausted.
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let page_response = client.get(RELEASE_PAGE).send().await
+            .map_err(|e| format!("GitHub API returned {status}; releases-page fallback failed: {e}"))?;
+        if page_response.status().is_success() {
+            let final_url = page_response.url().to_string();
+            let html = page_response.text().await
+                .map_err(|e| format!("Could not read GitHub release page: {e}"))?;
+            let tag = final_url.trim_end_matches('/').rsplit('/').next()
+                .filter(|s| !s.is_empty() && *s != "latest")
+                .ok_or_else(|| format!("GitHub API rate limit: HTTP {status}, remaining={remaining}, reset={reset}, retry-after={retry_after}. {body}"))?
+                .to_string();
+
+            let asset_pattern = regex::Regex::new(
+                r#"href="(/fanswarecommunity-jpg/External-proyect/releases/download/[^"]+?\.exe(?:\?[^"]*)?)""#
+            ).map_err(|e| format!("Could not initialize release-page parser: {e}"))?;
+            let mut assets = Vec::new();
+            for capture in asset_pattern.captures_iter(&html) {
+                if let Some(path) = capture.get(1) {
+                    let url = format!("https://github.com{}", path.as_str().replace("&amp;", "&"));
+                    let name = url.split('/').last().unwrap_or("Cryp3d-setup.exe")
+                        .split('?').next().unwrap_or("Cryp3d-setup.exe").to_string();
+                    if !assets.iter().any(|a: &GithubAsset| a.name == name) {
+                        assets.push(GithubAsset { name, browser_download_url: url });
+                    }
+                }
+            }
+            return Ok(GithubRelease { tag_name: tag, html_url: final_url, draft: false, prerelease: false, assets });
+        }
+        return Err(format!("GitHub API rejected the request (HTTP {status}; remaining={remaining}; reset={reset}; retry-after={retry_after}). Releases page returned HTTP {}. API message: {}", page_response.status(), body));
+    }
+
+    Err(format!("GitHub Releases API returned HTTP {status}. API message: {body}"))
 }
 
 fn normalized_version(value: &str) -> Result<semver::Version, String> {
