@@ -1,0 +1,54 @@
+# Cryp3d
+
+Semi-transparent black desktop UI written in **Rust + Tauri v2**.
+
+- Rounded corners, no OS window frame
+- Custom **minimize** and **close** buttons
+- **Close sends the app to the system tray** (left-click the tray icon to restore, right-click for Show / Quit)
+- 5 tabs: **Combat · Players · World · Visuals · Config** (empty for now)
+- The active tab gets a white fade (strong at the top, fading down)
+
+## Requirements
+
+- [Rust](https://rustup.rs) (stable)
+- **Windows:** WebView2 (already included in Windows 10/11) and the "Desktop development with C++" build tools
+- **Linux:** `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `build-essential`
+- **macOS:** Xcode command line tools
+
+## Run
+
+```bash
+cd src-tauri
+cargo run
+```
+
+## Build an installer / release exe
+
+```bash
+cargo install tauri-cli --version "^2"
+cd src-tauri
+cargo tauri build
+```
+
+The release binary ends up in `src-tauri/target/release/` and installers in `src-tauri/target/release/bundle/`.
+
+## Project layout
+
+```
+ui/                    HTML / CSS / JS (the interface)
+  index.html           title bar, 5 tabs, 5 empty panels
+  style.css            colors, transparency, rounded corners, tab fade
+  app.js               tab switching + minimize / close buttons
+src-tauri/
+  src/main.rs          Rust: window commands, system tray, close-to-tray
+  tauri.conf.json      transparent, frameless window config
+  capabilities/        window permissions (dragging)
+  icons/               app + tray icons
+```
+
+## Tweaks
+
+- Transparency: `--bg` in `ui/style.css` (`rgba(0, 0, 0, 0.72)` — lower the last number for more see-through)
+- Corner radius: `--radius` in `ui/style.css`
+- Window size: `width` / `height` in `src-tauri/tauri.conf.json`
+- Tab content: fill the `<section class="panel">` elements in `ui/index.html`
