@@ -13,6 +13,56 @@
   // Close = hide the window, the app keeps living in the system tray.
   document.getElementById("btn-close").addEventListener("click", () => call("hide_to_tray"));
 
+  // ---------- In-app notifications (replaces native alert/confirm dialogs) ----------
+  const toastHost = document.createElement("div");
+  toastHost.id = "toasts";
+  toastHost.setAttribute("aria-live", "polite");
+  document.body.appendChild(toastHost);
+
+  // type: "info" | "ok" | "err". With `actions` ([{label, value, primary}]) the toast waits for a choice
+  // and resolves with its value; otherwise it closes itself after `duration` ms and resolves null.
+  function toast(text, { type = "info", duration = 4000, actions = null } = {}) {
+    return new Promise((resolve) => {
+      const el = document.createElement("div");
+      el.className = `toast ${type}`;
+      el.setAttribute("role", actions ? "alertdialog" : "status");
+      const dot = document.createElement("i");
+      dot.className = "dot";
+      const msg = document.createElement("div");
+      msg.className = "msg";
+      msg.textContent = text;
+      el.append(dot, msg);
+
+      let timer = 0;
+      const close = (value) => {
+        clearTimeout(timer);
+        el.classList.add("out");
+        setTimeout(() => el.remove(), 220);
+        resolve(value);
+      };
+      if (actions) {
+        actions.forEach((a) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = `btn${a.primary ? " primary" : ""}`;
+          b.textContent = a.label;
+          b.addEventListener("click", () => close(a.value));
+          el.appendChild(b);
+        });
+      } else {
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "x";
+        x.setAttribute("aria-label", "Dismiss");
+        x.textContent = "×";
+        x.addEventListener("click", () => close(null));
+        el.appendChild(x);
+        timer = setTimeout(() => close(null), duration);
+      }
+      toastHost.appendChild(el);
+    });
+  }
+
   // ---------- GitHub Releases updater ----------
   const updateButton = document.getElementById("btn-update");
   let checkingUpdates = false;
@@ -26,16 +76,15 @@
       const info = await invoke("check_for_updates");
       if (!info.update_available) {
         updateButton.textContent = "Up to date";
-        if (!automatic) window.alert(`Cryp3d is up to date (v${info.current_version}).`);
+        if (!automatic) toast(`Cryp3d is up to date (v${info.current_version}).`, { type: "ok" });
         return;
       }
       if (!info.asset_name) {
         throw new Error("A Windows .exe installer was not found in the latest GitHub release.");
       }
-      const install = window.confirm(
-        `A new Cryp3d version is available: v${info.latest_version}.\n` +
-        `Installed version: v${info.current_version}.\n\n` +
-        "Install the update now? Cryp3d will close and the installer will replace the existing version."
+      const install = await toast(
+        `Update available: v${info.latest_version} (installed: v${info.current_version}). Cryp3d will close while the installer runs.`,
+        { actions: [{ label: "Later", value: false }, { label: "Install now", value: true, primary: true }] }
       );
       if (install) {
         updateButton.textContent = "Installing…";
@@ -44,7 +93,7 @@
     } catch (error) {
       console.error("Update check failed:", error);
       updateButton.textContent = "Update error";
-      if (!automatic) window.alert(`Could not check/install updates: ${error}`);
+      if (!automatic) toast(`Could not check/install updates: ${error}`, { type: "err", duration: 7000 });
     } finally {
       checkingUpdates = false;
       updateButton.disabled = false;
