@@ -5,7 +5,8 @@ Semi-transparent black desktop UI written in **Rust + Tauri v2**.
 - Rounded corners, no OS window frame
 - Custom **minimize** and **close** buttons
 - **Close sends the app to the system tray** (left-click the tray icon to restore, right-click for Show / Quit)
-- 5 tabs: **Combat · Players · World · Visuals · Config** (empty for now)
+- 5 tabs: **Combat · Players · World · Visuals · Config**, each with a two-column layout of feature cards
+- UI only: every switch, slider, selector and button changes local visual state (saved in `localStorage`); nothing connects to games or other processes
 - The active tab gets a white fade (strong at the top, fading down)
 
 ## Requirements
@@ -36,9 +37,10 @@ The release binary ends up in `src-tauri/target/release/` and installers in `src
 
 ```
 ui/                    HTML / CSS / JS (the interface)
-  index.html           title bar, 5 tabs, 5 empty panels
+  index.html           title bar, 5 tabs, 5 panels (filled by ui.js)
   style.css            colors, transparency, rounded corners, tab fade
-  app.js               tab switching + minimize / close buttons
+  app.js               tab switching, minimize / close buttons, GitHub updater
+  ui.js                reusable components + tab content (toggles, sliders, cards, previews)
 src-tauri/
   src/main.rs          Rust: window commands, system tray, close-to-tray
   tauri.conf.json      transparent, frameless window config
@@ -51,7 +53,7 @@ src-tauri/
 - Transparency: `--bg` in `ui/style.css` (`rgba(0, 0, 0, 0.72)` — lower the last number for more see-through)
 - Corner radius: `--radius` in `ui/style.css`
 - Window size: `width` / `height` in `src-tauri/tauri.conf.json`
-- Tab content: fill the `<section class="panel">` elements in `ui/index.html`
+- Tab content: edit the templates in `ui/ui.js` (`combat`, `players`, `world`, `visuals`, `config`)
 
 ## Automatic GitHub Releases (Windows)
 
