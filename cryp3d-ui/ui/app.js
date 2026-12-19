@@ -13,6 +13,49 @@
   // Close = hide the window, the app keeps living in the system tray.
   document.getElementById("btn-close").addEventListener("click", () => call("hide_to_tray"));
 
+  // ---------- GitHub Releases updater ----------
+  const updateButton = document.getElementById("btn-update");
+  let checkingUpdates = false;
+
+  async function checkForUpdates(automatic = false) {
+    if (!invoke || checkingUpdates) return;
+    checkingUpdates = true;
+    updateButton.disabled = true;
+    updateButton.textContent = "Checking…";
+    try {
+      const info = await invoke("check_for_updates");
+      if (!info.update_available) {
+        updateButton.textContent = "Up to date";
+        if (!automatic) window.alert(`Cryp3d is up to date (v${info.current_version}).`);
+        return;
+      }
+      if (!info.asset_name) {
+        throw new Error("A Windows .exe installer was not found in the latest GitHub release.");
+      }
+      const install = window.confirm(
+        `A new Cryp3d version is available: v${info.latest_version}.\n` +
+        `Installed version: v${info.current_version}.\n\n` +
+        "Install the update now? Cryp3d will close and the installer will replace the existing version."
+      );
+      if (install) {
+        updateButton.textContent = "Installing…";
+        await invoke("install_latest_update");
+      }
+    } catch (error) {
+      console.error("Update check failed:", error);
+      updateButton.textContent = "Update error";
+      if (!automatic) window.alert(`Could not check/install updates: ${error}`);
+    } finally {
+      checkingUpdates = false;
+      updateButton.disabled = false;
+      if (updateButton.textContent === "Checking…") updateButton.textContent = "Check updates";
+    }
+  }
+
+  updateButton.addEventListener("click", () => checkForUpdates(false));
+  // Check once on startup; users can also trigger a check manually.
+  window.setTimeout(() => checkForUpdates(true), 1800);
+
   // ---------- Tabs ----------
   const tabs = Array.from(document.querySelectorAll(".tab"));
   const panels = Array.from(document.querySelectorAll(".panel"));

@@ -150,3 +150,19 @@ html, body {
 
 .panel { height: 100%; }
 .panel[hidden] { display: none; }
+
+
+/* ---------- Updater control ---------- */
+.update-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid rgba(255,255,255,.16);
+  border-radius: 8px;
+  background: rgba(255,255,255,.06);
+  color: rgba(255,255,255,.82);
+  font: 600 11px/1 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.update-btn:hover { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.3); }
+.update-btn:disabled { opacity: .55; cursor: wait; }
