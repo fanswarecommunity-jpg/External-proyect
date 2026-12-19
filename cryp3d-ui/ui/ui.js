@@ -179,7 +179,7 @@
   );
 
   const config = col(
-    card({ icon: "save", title: "Save Your Config", desc: "Store the current interface values locally",
+    card({ icon: "save", title: "Save Your Config", desc: "Saved as a .c3d file in the app config folder",
       body: `<div class="inline"><input class="input" id="cfg-name" maxlength="24" placeholder="Config name" aria-label="Config name"><button type="button" class="btn primary" id="cfg-save">Save</button></div>
         <div class="fb" id="cfg-fb"></div><div class="chips" id="cfg-list"></div>` }),
     card({ icon: "folder", title: "Import Your Config", desc: "Load a .json or .c3d file into the interface",
@@ -280,20 +280,28 @@
   drop.addEventListener("drop", (e) => setSkyFile(e.dataTransfer.files[0]));
 
   // ---------- Config: save / import ----------
-  const saved = () => read(CONFIGS) || {};
-  function renderSaved() {
-    const names = Object.keys(saved()).slice(-6);
+  // Configs are saved as .c3d files in the app config folder (Tauri); in a plain browser they fall back to localStorage.
+  const tauri = window.__TAURI__, invoke = tauri && tauri.core ? tauri.core.invoke : null;
+  const store = {
+    async list() { return invoke ? invoke("list_configs") : Object.keys(read(CONFIGS) || {}); },
+    async save(n, d) { if (invoke) return invoke("save_config", { name: n, data: JSON.stringify(d) }); const a = read(CONFIGS) || {}; a[n] = d; write(CONFIGS, a); },
+    async load(n) { return invoke ? JSON.parse(await invoke("load_config", { name: n })) : (read(CONFIGS) || {})[n]; },
+  };
+  async function renderSaved() {
+    let names = []; try { names = (await store.list()).slice(-6); } catch { /* no saved configs */ }
     $("#cfg-list").innerHTML = names.map((n) => `<button type="button" class="chip" data-load="${encodeURIComponent(n)}">${n.replace(/</g, "&lt;")}</button>`).join("");
   }
-  $("#cfg-save").addEventListener("click", (e) => {
-    const name = $("#cfg-name").value.trim(), fb = $("#cfg-fb");
+  $("#cfg-save").addEventListener("click", async (e) => {
+    const btn = e.currentTarget, name = $("#cfg-name").value.trim(), fb = $("#cfg-fb");
     if (!name) return say(fb, "Enter a name for your config.", "err");
-    const all = saved(); all[name] = { ...S }; write(CONFIGS, all);
-    say(fb, `“${name}” saved locally.`, "ok"); flash(e.currentTarget, "Saved ✓", "ok"); renderSaved();
+    try { await store.save(name, { ...S }); } catch (err) { say(fb, String(err), "err"); return flash(btn, "Error", "err"); }
+    say(fb, `“${name}” saved.`, "ok"); flash(btn, "Saved ✓", "ok"); renderSaved();
   });
-  $("#cfg-list").addEventListener("click", (e) => {
+  $("#cfg-list").addEventListener("click", async (e) => {
     const c = e.target.closest("[data-load]"); if (!c) return;
-    const n = decodeURIComponent(c.dataset.load); apply(saved()[n]); save(); sync(); say($("#cfg-fb"), `“${n}” loaded into the interface.`, "ok");
+    const n = decodeURIComponent(c.dataset.load);
+    try { apply(await store.load(n)); save(); sync(); say($("#cfg-fb"), `“${n}” loaded.`, "ok"); }
+    catch (err) { say($("#cfg-fb"), String(err), "err"); }
   });
   let importFile = null;
   $("#imp-pick").addEventListener("click", () => $("#imp-file").click());

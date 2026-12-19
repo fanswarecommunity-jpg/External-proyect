@@ -2,7 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Deserialize;
-use std::{fs, process::Command};
+use std::{fs, path::PathBuf, process::Command};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -192,6 +192,58 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+// ---------- Config files (the app's own settings, stored in the app config folder) ----------
+fn configs_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?.join("configs");
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create the configs folder: {e}"))?;
+    Ok(dir)
+}
+
+fn config_path(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect();
+    let clean = clean.trim();
+    if clean.is_empty() || clean.chars().count() > 24 {
+        return Err("Config names must be 1-24 letters, numbers, spaces, - or _.".into());
+    }
+    Ok(configs_dir(app)?.join(format!("{clean}.c3d")))
+}
+
+#[tauri::command]
+fn save_config(app: AppHandle, name: String, data: String) -> Result<(), String> {
+    if data.len() > 65_536 {
+        return Err("Config is too large.".into());
+    }
+    fs::write(config_path(&app, &name)?, data).map_err(|e| format!("Could not save config: {e}"))
+}
+
+#[tauri::command]
+fn list_configs(app: AppHandle) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = fs::read_dir(configs_dir(&app)?)
+        .map_err(|e| e.to_string())?
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("c3d") {
+                path.file_stem().and_then(|s| s.to_str()).map(String::from)
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+#[tauri::command]
+fn load_config(app: AppHandle, name: String) -> Result<String, String> {
+    fs::read_to_string(config_path(&app, &name)?).map_err(|e| format!("Could not read config: {e}"))
+}
+
+#[tauri::command]
+fn delete_config(app: AppHandle, name: String) -> Result<(), String> {
+    fs::remove_file(config_path(&app, &name)?).map_err(|e| format!("Could not delete config: {e}"))
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -206,7 +258,7 @@ fn hide_to_tray(window: WebviewWindow) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![minimize_window, hide_to_tray, check_for_updates, install_latest_update])
+        .invoke_handler(tauri::generate_handler![minimize_window, hide_to_tray, check_for_updates, install_latest_update, save_config, list_configs, load_config, delete_config])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
