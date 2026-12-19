@@ -1,0 +1,23 @@
+[package]
+name = "cryp3d"
+version = "0.1.0"
+description = "Cryp3d - semi-transparent tabbed UI"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+
+[features]
+# Serves the bundled ./ui folder, so a plain `cargo run` works without any dev server.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

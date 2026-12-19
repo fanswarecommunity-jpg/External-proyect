@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cryp3d</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+
+    <!-- Title bar (drag the window from here) -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>Cryp3d</div>
+      <div class="window-controls">
+        <button id="btn-minimize" class="win-btn" title="Minimize" aria-label="Minimize">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" /></svg>
+        </button>
+        <button id="btn-close" class="win-btn win-btn-close" title="Close (hide to tray)" aria-label="Close">
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Tabs -->
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button class="tab active" role="tab" id="tab-combat"  data-tab="combat"  aria-selected="true"  aria-controls="panel-combat"><span>Combat</span></button>
+      <button class="tab"        role="tab" id="tab-players" data-tab="players" aria-selected="false" aria-controls="panel-players" tabindex="-1"><span>Players</span></button>
+      <button class="tab"        role="tab" id="tab-world"   data-tab="world"   aria-selected="false" aria-controls="panel-world"   tabindex="-1"><span>World</span></button>
+      <button class="tab"        role="tab" id="tab-visuals" data-tab="visuals" aria-selected="false" aria-controls="panel-visuals" tabindex="-1"><span>Visuals</span></button>
+      <button class="tab"        role="tab" id="tab-config"  data-tab="config"  aria-selected="false" aria-controls="panel-config"  tabindex="-1"><span>Config</span></button>
+    </nav>
+
+    <!-- Tab panels (intentionally empty for now) -->
+    <main class="content">
+      <section class="panel" role="tabpanel" id="panel-combat"  aria-labelledby="tab-combat"></section>
+      <section class="panel" role="tabpanel" id="panel-players" aria-labelledby="tab-players" hidden></section>
+      <section class="panel" role="tabpanel" id="panel-world"   aria-labelledby="tab-world"   hidden></section>
+      <section class="panel" role="tabpanel" id="panel-visuals" aria-labelledby="tab-visuals" hidden></section>
+      <section class="panel" role="tabpanel" id="panel-config"  aria-labelledby="tab-config"  hidden></section>
+    </main>
+
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
