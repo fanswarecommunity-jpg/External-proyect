@@ -28,8 +28,25 @@
     osc.start(t); osc.stop(t + dur + 0.02);
   }
 
+  // Sampled click (ui/sounds/menu-click.mp3) for tabs, minimize and close.
+  let clip = null;
+  fetch("sounds/menu-click.mp3")
+    .then((r) => r.arrayBuffer())
+    .then((buf) => { const c = audio(); return c && c.decodeAudioData(buf); })
+    .then((decoded) => { clip = decoded || null; })
+    .catch(() => { /* falls back to the synthesized blip */ });
+  function playClip(vol = 0.7) {
+    if (!enabled) return;
+    const c = audio(); if (!c) return;
+    if (!clip) return tone(520, 0.07, { type: "triangle", to: 760, vol: 0.14 });
+    const src = c.createBufferSource(), g = c.createGain();
+    src.buffer = clip; g.gain.value = vol;
+    src.connect(g).connect(c.destination); src.start();
+  }
+
   const SFX = {
-    tab: () => tone(520, 0.07, { type: "triangle", to: 760, vol: 0.14 }),
+    tab: () => playClip(),
+    window: () => playClip(),
     on: () => { tone(520, 0.07, { vol: 0.13 }); tone(780, 0.1, { vol: 0.13, delay: 0.05 }); },
     off: () => { tone(620, 0.07, { vol: 0.12 }); tone(400, 0.1, { vol: 0.12, delay: 0.05 }); },
     select: () => tone(700, 0.045, { type: "triangle", vol: 0.12 }),
@@ -46,6 +63,7 @@
     const tog = t.closest(".sw, .chk");
     if (tog) { if (!tog.disabled) SFX[tog.getAttribute("aria-checked") === "true" ? "on" : "off"](); return; }
     if (t.closest(".tab")) return SFX.tab();
+    if (t.closest("#btn-minimize, #btn-close")) return SFX.window();
     if (t.closest(".seg button, .tiles button")) return SFX.select();
     if (t.closest(".btn, .chip, .pcard, .toast .x, .update-btn, .win-btn, .drop")) SFX.click();
   });

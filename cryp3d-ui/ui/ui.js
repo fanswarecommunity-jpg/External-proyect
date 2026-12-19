@@ -14,7 +14,7 @@
     "av.spin": true,
     "str.on": false, "str.amt": 35,
     "sky.on": false, "sky.id": "", "sky.view": "current", "sky.time": "day",
-    "vis.skin": false, "vis.pick": "1", "cfg.preset": "",
+    "vis.skin": false, "cfg.preset": "",
   };
   const RANGE = { // key: [min, max, unit]
     "aim.smooth": [0, 100, "%"], "aim.stick": [0, 100, "%"], "trig.react": [0, 500, " ms"],
@@ -166,17 +166,11 @@
         <div class="seg" data-key="sky.time">${[["day", "Day"], ["dusk", "Dusk"], ["night", "Night"]].map(([v, t]) => `<button type="button" data-v="${v}">${t}</button>`).join("")}</div></div></article>`
   );
 
-  const tiles = ["linear-gradient(135deg,#334155,#0f172a)", "linear-gradient(135deg,#7c3aed,#1e1b4b)", "linear-gradient(135deg,#be123c,#3b0a1a)", "linear-gradient(135deg,#0d9488,#042f2e)"];
-  const visuals = col(
-    card({ icon: "brush", title: "Skin Changer", desc: "Cosmetic appearance selection", key: "vis.skin",
-      head: `<span class="badge" id="skin-status"></span>`,
-      body: `<div class="lbl-sm">Skin set</div><div class="tiles" data-key="vis.pick">${tiles.map((g, i) => `<button type="button" data-v="${i + 1}" style="--g:${g}" aria-label="Skin ${i + 1}"></button>`).join("")}</div>
-        <div class="note">Interface preview only — selection is stored locally.</div>` })
-  ) + col(
-    card({ icon: "lock", title: "Unlocker All", desc: "Not available in this build", cls: "beta-card", head: badge("Beta", "beta"),
-      key: "", body: `<div class="note" style="padding-top:2px;font-size:11px">This module is under development. The control below is informational and intentionally disabled.</div>
-        ${row("Enable Unlocker", sw("beta", "Unlocker All", "disabled"))}` })
-  );
+  const visuals = `<div class="col span2">${
+    card({ icon: "brush", title: "Skin Changer", desc: "Unlocker All · cosmetic unlock module", key: "vis.skin", cls: "beta-card",
+      head: badge("Beta", "beta") + `<span class="badge" id="skin-status"></span>`,
+      body: `<div class="note" style="padding-top:2px;font-size:11px">This module is still in beta and may change. This switch only changes the interface state.</div>` })
+  }</div>`;
 
   const config = col(
     card({ icon: "save", title: "Save Your Config", desc: "Saved as a .c3d file in the app config folder",

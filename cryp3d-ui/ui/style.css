@@ -411,3 +411,7 @@ button { font-family: inherit; color: inherit; }
 #btn-sound.muted .waves { display: none; }
 #btn-sound.muted .slash { display: block; }
 #btn-sound.muted svg { opacity: .6; }
+
+/* Single full-width column (Visuals) */
+.col.span2 { grid-column: 1 / -1; }
+.beta-card .card-b { padding-bottom: 12px; }
