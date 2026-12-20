@@ -127,7 +127,14 @@
     }
   }
   refreshRobloxStatus();
-  window.setInterval(refreshRobloxStatus, 2000);
+  // A lightweight native process snapshot every 5 seconds; pause checks while
+  // the app is hidden/minimized and refresh immediately when it becomes visible.
+  window.setInterval(() => {
+    if (!document.hidden) refreshRobloxStatus();
+  }, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshRobloxStatus();
+  });
 
   // ---------- Tabs ----------
   const tabs = Array.from(document.querySelectorAll(".tab"));
