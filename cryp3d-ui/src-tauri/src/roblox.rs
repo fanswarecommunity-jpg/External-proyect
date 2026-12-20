@@ -8,17 +8,14 @@ pub struct EntitySnapshot {
     pub max_health: f32,
     pub head_pos: Option<Vec3>,
     pub root_pos: Option<Vec3>,
-    pub root_size: Option<Vec3>,
 }
 
 #[derive(Debug, Clone)]
 pub struct FrameSnapshot {
     pub place_id: u64,
-    pub game_id: u64,
     pub cam_pos: Vec3,
     pub cam_rot: Mat3,
     pub fov_deg: f32,
-    pub local_name: String,
     pub local_team_color: i32,
     pub local_neutral: bool,
     pub entities: Vec<EntitySnapshot>,
@@ -105,27 +102,30 @@ mod reader {
         None
     }
 
-    fn read_part_transform(
+    fn read_part_pos(
         proc: &ProcessHandle,
         offs: &RobloxOffsets,
         part: usize,
-    ) -> Option<(Vec3, Vec3)> {
+    ) -> Option<Vec3> {
         let prim: usize = proc.read(part + offs.basepart_primitive)?;
         if !is_valid_user_ptr(prim) {
             return None;
         }
         let pos: Vec3 = proc.read(prim + offs.primitive_position)?;
-        let size: Vec3 = proc.read(prim + offs.primitive_size)?;
-        if !plausible_pos(pos) || !size.is_finite() {
+        if !plausible_pos(pos) {
             return None;
         }
-        Some((pos, size))
+        Some(pos)
     }
 
     pub fn read_frame_snapshot(
         proc: &ProcessHandle,
         offs: &RobloxOffsets,
     ) -> Result<FrameSnapshot, String> {
+        if offs.fake_datamodel_pointer >= proc.module_size as usize {
+            return Err("FakeDataModel RVA exceeds RobloxPlayerBeta.exe module size (build mismatch).".into());
+        }
+
         let fake_dm: usize = proc
             .read(proc.base_addr + offs.fake_datamodel_pointer)
             .filter(|&p| is_valid_user_ptr(p))
@@ -137,7 +137,6 @@ mod reader {
             .ok_or_else(|| "RealDataModel pointer not readable.".to_string())?;
 
         let place_id: u64 = proc.read(dm + offs.datamodel_place_id).unwrap_or(0);
-        let game_id: u64 = proc.read(dm + offs.datamodel_game_id).unwrap_or(0);
 
         let workspace = find_child_by_class(proc, offs, dm, "Workspace")
             .ok_or_else(|| "Workspace not found under DataModel.".to_string())?;
@@ -163,11 +162,6 @@ mod reader {
             .filter(|&p| is_valid_user_ptr(p))
             .unwrap_or(0);
 
-        let local_name = if local_player != 0 {
-            read_instance_name(proc, offs, local_player).unwrap_or_default()
-        } else {
-            String::new()
-        };
         let local_team_color: i32 = if local_player != 0 {
             proc.read(local_player + offs.player_team_color).unwrap_or(-1)
         } else {
@@ -232,7 +226,6 @@ mod reader {
                 let mut has_humanoid = false;
                 let mut head_pos = None;
                 let mut root_pos = None;
-                let mut root_size = None;
 
                 for part in read_children(proc, offs, model) {
                     let Some(cname) = read_class_name(proc, offs, part) else {
@@ -257,13 +250,12 @@ mod reader {
                             continue;
                         };
                         if pname == "Head" {
-                            if let Some((pos, _)) = read_part_transform(proc, offs, part) {
+                            if let Some(pos) = read_part_pos(proc, offs, part) {
                                 head_pos = Some(pos);
                             }
                         } else if pname == "HumanoidRootPart" || (root_pos.is_none() && (pname == "Torso" || pname == "UpperTorso")) {
-                            if let Some((pos, size)) = read_part_transform(proc, offs, part) {
+                            if let Some(pos) = read_part_pos(proc, offs, part) {
                                 root_pos = Some(pos);
-                                root_size = Some(size);
                             }
                         }
                     }
@@ -280,18 +272,15 @@ mod reader {
                     max_health,
                     head_pos,
                     root_pos,
-                    root_size,
                 });
             }
         }
 
         Ok(FrameSnapshot {
             place_id,
-            game_id,
             cam_pos,
             cam_rot,
             fov_deg,
-            local_name,
             local_team_color,
             local_neutral,
             entities,

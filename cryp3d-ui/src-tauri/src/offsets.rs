@@ -12,6 +12,7 @@ pub struct OffsetMetadata {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct RobloxOffsets {
     pub meta: OffsetMetadata,
 

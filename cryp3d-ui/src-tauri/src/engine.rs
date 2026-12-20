@@ -318,13 +318,14 @@ mod win32_worker {
                         }
 
                         if cfg.esp_on {
+                            let studs = snap.cam_pos.dist(head_w).round() as i32;
                             boxes.push(EspBox {
                                 x: bx.round() as i32,
                                 y: by.round() as i32,
                                 w: box_w.round() as i32,
                                 h: box_h.round() as i32,
                                 health_ratio: (ent.health / ent.max_health.max(1.0)).clamp(0.0, 1.0),
-                                name: ent.name.clone(),
+                                name: format!("{} [{}m]", ent.name, studs),
                                 foot: bot_s.pos,
                             });
                         }
