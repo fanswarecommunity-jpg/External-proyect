@@ -105,6 +105,30 @@
   // Check once on startup; users can also trigger a check manually.
   window.setTimeout(() => checkForUpdates(true), 1800);
 
+
+  // ---------- Roblox presence (informational only; no process attachment) ----------
+  const robloxStatus = document.getElementById("roblox-status");
+  async function refreshRobloxStatus() {
+    if (!invoke || !robloxStatus) return;
+    try {
+      const status = await invoke("get_roblox_status");
+      const state = !status.supported ? "unsupported" : status.running ? "open" : "closed";
+      const label = !status.supported ? "Roblox: N/A" : status.running ? "Roblox: OPEN" : "Roblox: CLOSED";
+      robloxStatus.dataset.state = state;
+      robloxStatus.lastElementChild.textContent = label;
+      robloxStatus.title = status.supported
+        ? "Detects whether RobloxPlayerBeta.exe is running. No game memory or data is accessed."
+        : "Roblox process detection is currently supported on Windows only.";
+    } catch (error) {
+      console.error("Roblox status check failed:", error);
+      robloxStatus.dataset.state = "error";
+      robloxStatus.lastElementChild.textContent = "Roblox: ERROR";
+      robloxStatus.title = String(error);
+    }
+  }
+  refreshRobloxStatus();
+  window.setInterval(refreshRobloxStatus, 2000);
+
   // ---------- Tabs ----------
   const tabs = Array.from(document.querySelectorAll(".tab"));
   const panels = Array.from(document.querySelectorAll(".panel"));
