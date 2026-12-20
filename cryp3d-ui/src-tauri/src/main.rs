@@ -1,12 +1,20 @@
 // Hides the extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
+mod math;
+mod memory;
+mod offsets;
+mod overlay;
+mod roblox;
+
+use engine::{EngineConfig, EngineState, EngineStatus};
 use serde::Deserialize;
 use std::{fs, path::PathBuf, process::Command};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WebviewWindow, WindowEvent,
+    AppHandle, Manager, State, WebviewWindow, WindowEvent,
 };
 
 const MAIN_WINDOW: &str = "main";
@@ -349,6 +357,26 @@ fn get_roblox_status() -> Result<RobloxStatus, String> {
     }
 }
 
+#[tauri::command]
+fn sync_settings(state: State<'_, EngineState>, config: EngineConfig) {
+    state.update_config(config);
+}
+
+#[tauri::command]
+fn attach_roblox(state: State<'_, EngineState>) -> Result<EngineStatus, String> {
+    state.attach()
+}
+
+#[tauri::command]
+fn detach_roblox(state: State<'_, EngineState>) {
+    state.detach();
+}
+
+#[tauri::command]
+fn get_engine_status(state: State<'_, EngineState>) -> EngineStatus {
+    state.get_status()
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -362,8 +390,25 @@ fn hide_to_tray(window: WebviewWindow) {
 }
 
 fn main() {
+    let engine_state = EngineState::new().expect("failed to initialize Cryp3d engine offsets");
+
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![minimize_window, hide_to_tray, check_for_updates, install_latest_update, save_config, list_configs, load_config, delete_config, get_roblox_status])
+        .manage(engine_state)
+        .invoke_handler(tauri::generate_handler![
+            minimize_window,
+            hide_to_tray,
+            check_for_updates,
+            install_latest_update,
+            save_config,
+            list_configs,
+            load_config,
+            delete_config,
+            get_roblox_status,
+            sync_settings,
+            attach_roblox,
+            detach_roblox,
+            get_engine_status
+        ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -376,7 +421,10 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => show_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        app.state::<EngineState>().detach();
+                        app.exit(0);
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

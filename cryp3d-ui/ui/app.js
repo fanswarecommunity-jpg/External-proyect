@@ -106,19 +106,35 @@
   window.setTimeout(() => checkForUpdates(true), 1800);
 
 
-  // ---------- Roblox presence (informational only; no process attachment) ----------
+  // ---------- Roblox presence & external engine attach/detach ----------
   const robloxStatus = document.getElementById("roblox-status");
+  let engineAttached = false;
+
   async function refreshRobloxStatus() {
     if (!invoke || !robloxStatus) return;
     try {
-      const status = await invoke("get_roblox_status");
-      const state = !status.supported ? "unsupported" : status.running ? "open" : "closed";
-      const label = !status.supported ? "Roblox: N/A" : status.running ? "Roblox: OPEN" : "Roblox: CLOSED";
+      const [status, eng] = await Promise.all([
+        invoke("get_roblox_status"),
+        invoke("get_engine_status").catch(() => null),
+      ]);
+      engineAttached = Boolean(eng && eng.attached);
+
+      let state = !status.supported ? "unsupported" : status.running ? "open" : "closed";
+      let label = !status.supported ? "Roblox: N/A" : status.running ? "Roblox: OPEN" : "Roblox: CLOSED";
+      if (engineAttached && eng) {
+        state = "open";
+        label = `Attached (${eng.entity_count})`;
+      }
       robloxStatus.dataset.state = state;
       robloxStatus.lastElementChild.textContent = label;
-      robloxStatus.title = status.supported
-        ? "Detects whether RobloxPlayerBeta.exe is running. No game memory or data is accessed."
-        : "Roblox process detection is currently supported on Windows only.";
+      robloxStatus.style.cursor = status.supported && status.running ? "pointer" : "default";
+      robloxStatus.title = !status.supported
+        ? "Roblox external engine is supported on Windows only."
+        : engineAttached && eng
+          ? `Attached to PID ${eng.pid} (Place ${eng.place_id}) · Offsets ${eng.offsets_meta.client_version}. Click to detach.`
+          : status.running
+            ? "RobloxPlayerBeta.exe is running. Click to attach Cryp3d external engine."
+            : "Waiting for RobloxPlayerBeta.exe.";
     } catch (error) {
       console.error("Roblox status check failed:", error);
       robloxStatus.dataset.state = "error";
@@ -126,12 +142,30 @@
       robloxStatus.title = String(error);
     }
   }
+
+  if (robloxStatus) {
+    robloxStatus.addEventListener("click", async () => {
+      if (!invoke) return;
+      try {
+        if (engineAttached) {
+          await invoke("detach_roblox");
+          toast("Detached from RobloxPlayerBeta.exe.", { type: "info" });
+        } else {
+          const eng = await invoke("attach_roblox");
+          toast(`Attached to PID ${eng.pid} (Offsets ${eng.offsets_meta.client_version}).`, { type: "ok" });
+        }
+      } catch (err) {
+        toast(`Engine attach failed: ${err}`, { type: "err", duration: 6000 });
+      }
+      refreshRobloxStatus();
+    });
+  }
+
   refreshRobloxStatus();
-  // A lightweight native process snapshot every 5 seconds; pause checks while
-  // the app is hidden/minimized and refresh immediately when it becomes visible.
+  // Poll every 2.5s while visible; pause while hidden/minimized.
   window.setInterval(() => {
     if (!document.hidden) refreshRobloxStatus();
-  }, 5000);
+  }, 2500);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refreshRobloxStatus();
   });

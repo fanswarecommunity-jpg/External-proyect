@@ -223,6 +223,7 @@
     // Visuals
     const st = $("#skin-status"); st.textContent = S["vis.skin"] ? "Enabled" : "Disabled"; st.classList.toggle("on", S["vis.skin"]);
     renderPresetCards();
+    if (invoke) invoke("sync_settings", { config: S }).catch(() => {});
   }
   const set = (k, v) => { S[k] = v; save(); sync(); };
 

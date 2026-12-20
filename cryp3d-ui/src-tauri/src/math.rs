@@ -1,0 +1,218 @@
+/// Pure 3D/2D math for Roblox camera projection and aim smoothing.
+///
+/// Coordinate system (Roblox):
+/// - Right-handed, Y-up, -Z forward in camera local space.
+/// - `Camera.Rotation` is a 3x3 row-major matrix `[r00, r01, r02, r10, r11, r12, r20, r21, r22]`:
+///   - `right = (r00, r10, r20)`
+///   - `up    = (r01, r11, r21)`
+///   - `back  = (r02, r12, r22)` -> `look = -back`
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Vec2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl Vec3 {
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+
+    pub fn sub(self, other: Self) -> Self {
+        Self {
+            x: self.x - other.x,
+            y: self.y - other.y,
+            z: self.z - other.z,
+        }
+    }
+
+    pub fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn dist(self, other: Self) -> f32 {
+        let d = self.sub(other);
+        d.dot(d).sqrt()
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Mat3 {
+    pub m: [f32; 9],
+}
+
+impl Mat3 {
+    pub fn is_finite(&self) -> bool {
+        self.m.iter().all(|v| v.is_finite())
+    }
+
+    pub fn right(&self) -> Vec3 {
+        Vec3 {
+            x: self.m[0],
+            y: self.m[3],
+            z: self.m[6],
+        }
+    }
+
+    pub fn up(&self) -> Vec3 {
+        Vec3 {
+            x: self.m[1],
+            y: self.m[4],
+            z: self.m[7],
+        }
+    }
+
+    pub fn look(&self) -> Vec3 {
+        Vec3 {
+            x: -self.m[2],
+            y: -self.m[5],
+            z: -self.m[8],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenPoint {
+    pub pos: Vec2,
+    pub depth: f32,
+}
+
+/// Projects a 3D world position onto 2D screen coordinates (top-left origin, pixels).
+/// Returns `None` if inputs are non-finite, viewport is invalid, or the point is behind the camera.
+pub fn world_to_screen(
+    world: Vec3,
+    cam_pos: Vec3,
+    cam_rot: &Mat3,
+    vfov_deg: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Option<ScreenPoint> {
+    if !world.is_finite()
+        || !cam_pos.is_finite()
+        || !cam_rot.is_finite()
+        || !vfov_deg.is_finite()
+        || !viewport_w.is_finite()
+        || !viewport_h.is_finite()
+        || viewport_w <= 1.0
+        || viewport_h <= 1.0
+    {
+        return None;
+    }
+
+    let clamped_fov = vfov_deg.clamp(10.0, 170.0);
+    let delta = world.sub(cam_pos);
+
+    let x_cam = delta.dot(cam_rot.right());
+    let y_cam = delta.dot(cam_rot.up());
+    let z_cam = delta.dot(cam_rot.look());
+
+    if z_cam <= 0.1 {
+        return None;
+    }
+
+    let half_vfov = (clamped_fov * 0.5).to_radians();
+    let tan_v = half_vfov.tan();
+    if tan_v <= 1e-5 {
+        return None;
+    }
+    let aspect = viewport_w / viewport_h;
+    let tan_h = tan_v * aspect;
+
+    let ndc_x = x_cam / (z_cam * tan_h);
+    let ndc_y = y_cam / (z_cam * tan_v);
+
+    let sx = (viewport_w * 0.5) * (1.0 + ndc_x);
+    let sy = (viewport_h * 0.5) * (1.0 - ndc_y);
+
+    if !sx.is_finite() || !sy.is_finite() {
+        return None;
+    }
+
+    Some(ScreenPoint {
+        pos: Vec2 { x: sx, y: sy },
+        depth: z_cam,
+    })
+}
+
+/// Computes integer relative mouse movement toward `target` from `center`.
+/// `smooth_pct` (0..=100): higher = slower/smoother; 0 = instant snap.
+/// `stick_pct` (0..=100): scales aggressiveness within close range.
+pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (i32, i32) {
+    if !target.x.is_finite() || !target.y.is_finite() || !center.x.is_finite() || !center.y.is_finite() {
+        return (0, 0);
+    }
+
+    let dx = target.x - center.x;
+    let dy = target.y - center.y;
+
+    // Map smooth_pct (0..=100) to divisor (1.0 ..= 18.0)
+    let smooth_div = 1.0 + (smooth_pct.min(100) as f32 / 100.0) * 17.0;
+    // Map stick_pct (0..=100) to gain (0.35 ..= 1.25)
+    let gain = 0.35 + (stick_pct.min(100) as f32 / 100.0) * 0.90;
+
+    let step_x = (dx / smooth_div) * gain;
+    let step_y = (dy / smooth_div) * gain;
+
+    let ix = step_x.round().clamp(-120.0, 120.0) as i32;
+    let iy = step_y.round().clamp(-120.0, 120.0) as i32;
+    (ix, iy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity_rot() -> Mat3 {
+        // Identity CFrame: right=(1,0,0), up=(0,1,0), back=(0,0,1) => look=(0,0,-1)
+        Mat3 {
+            m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn projects_point_straight_ahead_to_center() {
+        let cam_pos = Vec3 { x: 0.0, y: 5.0, z: 0.0 };
+        let world = Vec3 { x: 0.0, y: 5.0, z: -20.0 };
+        let pt = world_to_screen(world, cam_pos, &identity_rot(), 70.0, 1920.0, 1080.0)
+            .expect("point ahead should project");
+        assert!((pt.pos.x - 960.0).abs() < 1e-3);
+        assert!((pt.pos.y - 540.0).abs() < 1e-3);
+        assert!((pt.depth - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rejects_point_behind_camera() {
+        let cam_pos = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let world = Vec3 { x: 0.0, y: 0.0, z: 10.0 };
+        assert!(world_to_screen(world, cam_pos, &identity_rot(), 70.0, 1920.0, 1080.0).is_none());
+    }
+
+    #[test]
+    fn rejects_non_finite_inputs() {
+        let cam_pos = Vec3 { x: 0.0, y: 0.0, z: 0.0 };
+        let world = Vec3 { x: f32::NAN, y: 0.0, z: -10.0 };
+        assert!(world_to_screen(world, cam_pos, &identity_rot(), 70.0, 1920.0, 1080.0).is_none());
+    }
+
+    #[test]
+    fn aim_delta_moves_toward_target_and_clamps() {
+        let (dx, dy) = aim_delta(
+            Vec2 { x: 1060.0, y: 490.0 },
+            Vec2 { x: 960.0, y: 540.0 },
+            50,
+            50,
+        );
+        assert!(dx > 0);
+        assert!(dy < 0);
+    }
+}
