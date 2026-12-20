@@ -276,6 +276,7 @@ mod process_check {
     const INVALID_HANDLE_VALUE: isize = -1;
 
     #[repr(C)]
+    #[allow(non_snake_case)] // Win32 PROCESSENTRY32W field names must match the C ABI.
     struct ProcessEntry32W {
         dwSize: u32,
         cntUsage: u32,
