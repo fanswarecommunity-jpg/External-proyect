@@ -258,6 +258,37 @@ fn delete_config(app: AppHandle, name: String) -> Result<(), String> {
     fs::remove_file(config_path(&app, &name)?).map_err(|e| format!("Could not delete config: {e}"))
 }
 
+#[derive(serde::Serialize)]
+struct RobloxStatus {
+    running: bool,
+    supported: bool,
+}
+
+/// Informational process-presence check only. This does not open, inspect,
+/// attach to, or modify the Roblox process.
+#[tauri::command]
+fn get_roblox_status() -> Result<RobloxStatus, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let output = Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq RobloxPlayerBeta.exe", "/FO", "CSV", "/NH"])
+            .output()
+            .map_err(|e| format!("Could not query the Windows process list: {e}"))?;
+        if !output.status.success() {
+            return Err("Windows tasklist returned an error.".into());
+        }
+        let listing = String::from_utf8_lossy(&output.stdout);
+        return Ok(RobloxStatus {
+            running: listing.to_ascii_lowercase().contains("robloxplayerbeta.exe"),
+            supported: true,
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Ok(RobloxStatus { running: false, supported: false })
+    }
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -272,7 +303,7 @@ fn hide_to_tray(window: WebviewWindow) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![minimize_window, hide_to_tray, check_for_updates, install_latest_update, save_config, list_configs, load_config, delete_config])
+        .invoke_handler(tauri::generate_handler![minimize_window, hide_to_tray, check_for_updates, install_latest_update, save_config, list_configs, load_config, delete_config, get_roblox_status])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
