@@ -223,7 +223,15 @@ mod win32_worker {
         running: Arc<AtomicBool>,
         status: Arc<RwLock<EngineStatus>>,
     ) {
-        let mut overlay = OverlayWindow::new().ok();
+        let mut overlay = match OverlayWindow::new() {
+            Ok(ov) => Some(ov),
+            Err(err) => {
+                if let Ok(mut st) = status.write() {
+                    st.last_error = Some(err);
+                }
+                None
+            }
+        };
         let mut last_trigger = Instant::now() - Duration::from_secs(10);
 
         while running.load(Ordering::SeqCst) {

@@ -2,7 +2,9 @@
 mod win32 {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed, MaybeUninit};
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
@@ -14,6 +16,17 @@ mod win32 {
 
     const MIN_USER_ADDR: usize = 0x10000;
     const MAX_USER_ADDR: usize = 0x7FFF_FFFF_FFFF;
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtReadVirtualMemory(
+            process_handle: HANDLE,
+            base_address: *const c_void,
+            buffer: *mut c_void,
+            number_of_bytes_to_read: usize,
+            number_of_bytes_read: *mut usize,
+        ) -> i32;
+    }
 
     pub fn is_valid_user_ptr(addr: usize) -> bool {
         addr >= MIN_USER_ADDR && addr <= MAX_USER_ADDR
@@ -46,14 +59,42 @@ mod win32 {
             let (base_addr, module_size) = find_main_module(pid, exe_name)?;
             let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-                return Err(format!("OpenProcess failed for PID {pid} (check permissions/anti-cheat)."));
+                let err = unsafe { GetLastError() };
+                return Err(format!("OpenProcess failed for PID {pid} (Win32 error {err})."));
             }
-            Ok(Self {
+            let proc = Self {
                 pid,
                 base_addr,
                 module_size,
                 handle,
-            })
+            };
+            proc.verify_pe_header()?;
+            Ok(proc)
+        }
+
+        pub fn verify_pe_header(&self) -> Result<(), String> {
+            let mut magic = [0u8; 2];
+            if self.read_bytes(self.base_addr, &mut magic) && magic == *b"MZ" {
+                return Ok(());
+            }
+            let rpm_err = unsafe { GetLastError() };
+            let mut bytes_read: usize = 0;
+            let status = unsafe {
+                NtReadVirtualMemory(
+                    self.handle,
+                    self.base_addr as *const c_void,
+                    magic.as_mut_ptr() as *mut c_void,
+                    2,
+                    &mut bytes_read,
+                )
+            };
+            if status >= 0 && bytes_read == 2 && magic == *b"MZ" {
+                return Ok(());
+            }
+            Err(format!(
+                "Cannot read process memory at 0x{:X} (ReadProcessMemory err={rpm_err}, NtReadVirtualMemory=0x{:08X}). Process memory is likely protected.",
+                self.base_addr, status as u32
+            ))
         }
 
         pub fn is_alive(&self) -> bool {
@@ -81,10 +122,23 @@ mod win32 {
                     &mut bytes_read,
                 )
             };
-            if ok == 0 || bytes_read != size {
-                return None;
+            if ok != 0 && bytes_read == size {
+                return Some(unsafe { buf.assume_init() });
             }
-            Some(unsafe { buf.assume_init() })
+            let mut nt_read: usize = 0;
+            let status = unsafe {
+                NtReadVirtualMemory(
+                    self.handle,
+                    addr as *const c_void,
+                    buf.as_mut_ptr() as *mut c_void,
+                    size,
+                    &mut nt_read,
+                )
+            };
+            if status >= 0 && nt_read == size {
+                return Some(unsafe { buf.assume_init() });
+            }
+            None
         }
 
         pub fn read_bytes(&self, addr: usize, out: &mut [u8]) -> bool {
@@ -104,7 +158,20 @@ mod win32 {
                     &mut bytes_read,
                 )
             };
-            ok != 0 && bytes_read == out.len()
+            if ok != 0 && bytes_read == out.len() {
+                return true;
+            }
+            let mut nt_read: usize = 0;
+            let status = unsafe {
+                NtReadVirtualMemory(
+                    self.handle,
+                    addr as *const c_void,
+                    out.as_mut_ptr() as *mut c_void,
+                    out.len(),
+                    &mut nt_read,
+                )
+            };
+            status >= 0 && nt_read == out.len()
         }
 
         /// Reads an MSVC `std::string` (x64, 32 bytes: 16-byte SSO buffer, size at +0x10, capacity at +0x18).
@@ -126,6 +193,29 @@ mod win32 {
                 String::from_utf8(buf).ok()
             } else {
                 String::from_utf8(raw[0..size].to_vec()).ok()
+            }
+        }
+
+        /// Reads a null-terminated ASCII/UTF-8 C-string up to `max_len` bytes.
+        pub fn read_c_string(&self, addr: usize, max_len: usize) -> Option<String> {
+            let len = max_len.clamp(1, 256);
+            let mut buf = vec![0u8; len];
+            if !self.read_bytes(addr, &mut buf) {
+                // Retry with smaller 32-byte read in case end of page is near.
+                buf.truncate(32.min(len));
+                if !self.read_bytes(addr, &mut buf) {
+                    return None;
+                }
+            }
+            let nul = buf.iter().position(|&b| b == 0)?;
+            if nul == 0 {
+                return None;
+            }
+            let s = String::from_utf8(buf[..nul].to_vec()).ok()?;
+            if s.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+                Some(s)
+            } else {
+                None
             }
         }
     }

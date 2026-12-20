@@ -41,7 +41,9 @@ mod reader {
         if !is_valid_user_ptr(container) {
             return None;
         }
-        proc.read_msvc_string(container + offs.instance_name)
+        let addr = container + offs.instance_name;
+        proc.read_msvc_string(addr)
+            .or_else(|| proc.read_c_string(addr, 64))
     }
 
     pub fn read_class_name(proc: &ProcessHandle, offs: &RobloxOffsets, inst: usize) -> Option<String> {
@@ -54,6 +56,7 @@ mod reader {
             return None;
         }
         proc.read_msvc_string(cname_ptr)
+            .or_else(|| proc.read_c_string(cname_ptr, 64))
     }
 
     pub fn read_children(proc: &ProcessHandle, offs: &RobloxOffsets, inst: usize) -> Vec<usize> {
@@ -93,13 +96,15 @@ mod reader {
         offs: &RobloxOffsets,
         parent: usize,
         target_class: &str,
-    ) -> Option<usize> {
-        for child in read_children(proc, offs, parent) {
+    ) -> Result<usize, usize> {
+        let children = read_children(proc, offs, parent);
+        let count = children.len();
+        for child in children {
             if read_class_name(proc, offs, child).as_deref() == Some(target_class) {
-                return Some(child);
+                return Ok(child);
             }
         }
-        None
+        Err(count)
     }
 
     fn read_part_pos(
@@ -134,14 +139,14 @@ mod reader {
         let dm: usize = proc
             .read(fake_dm + offs.fake_datamodel_real_datamodel)
             .filter(|&p| is_valid_user_ptr(p))
-            .ok_or_else(|| "RealDataModel pointer not readable.".to_string())?;
+            .ok_or_else(|| format!("RealDataModel pointer not readable (fake_dm=0x{fake_dm:X})."))?;
 
         let place_id: u64 = proc.read(dm + offs.datamodel_place_id).unwrap_or(0);
 
         let workspace = find_child_by_class(proc, offs, dm, "Workspace")
-            .ok_or_else(|| "Workspace not found under DataModel.".to_string())?;
+            .map_err(|n| format!("Workspace not found under DataModel (dm=0x{dm:X}, children={n})."))?;
         let players_svc = find_child_by_class(proc, offs, dm, "Players")
-            .ok_or_else(|| "Players service not found under DataModel.".to_string())?;
+            .map_err(|n| format!("Players service not found under DataModel (dm=0x{dm:X}, children={n})."))?;
 
         let cam_ptr: usize = proc
             .read(workspace + offs.workspace_current_camera)

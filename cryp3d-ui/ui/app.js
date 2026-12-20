@@ -109,6 +109,7 @@
   // ---------- Roblox presence & external engine attach/detach ----------
   const robloxStatus = document.getElementById("roblox-status");
   let engineAttached = false;
+  let lastShownEngineError = null;
 
   async function refreshRobloxStatus() {
     if (!invoke || !robloxStatus) return;
@@ -122,8 +123,20 @@
       let state = !status.supported ? "unsupported" : status.running ? "open" : "closed";
       let label = !status.supported ? "Roblox: N/A" : status.running ? "Roblox: OPEN" : "Roblox: CLOSED";
       if (engineAttached && eng) {
-        state = "open";
-        label = `Attached (${eng.entity_count})`;
+        if (eng.last_error) {
+          state = "error";
+          label = `Attached (err)`;
+          if (eng.last_error !== lastShownEngineError) {
+            lastShownEngineError = eng.last_error;
+            toast(`Engine error: ${eng.last_error}`, { type: "err", duration: 7000 });
+          }
+        } else {
+          lastShownEngineError = null;
+          state = "open";
+          label = `Attached (${eng.entity_count})`;
+        }
+      } else {
+        lastShownEngineError = null;
       }
       robloxStatus.dataset.state = state;
       robloxStatus.lastElementChild.textContent = label;
@@ -131,7 +144,9 @@
       robloxStatus.title = !status.supported
         ? "Roblox external engine is supported on Windows only."
         : engineAttached && eng
-          ? `Attached to PID ${eng.pid} (Place ${eng.place_id}) · Offsets ${eng.offsets_meta.client_version}. Click to detach.`
+          ? eng.last_error
+            ? `PID ${eng.pid} · Error: ${eng.last_error}. Click to detach.`
+            : `Attached to PID ${eng.pid} (Place ${eng.place_id}) · Offsets ${eng.offsets_meta.client_version}. Click to detach.`
           : status.running
             ? "RobloxPlayerBeta.exe is running. Click to attach Cryp3d external engine."
             : "Waiting for RobloxPlayerBeta.exe.";
