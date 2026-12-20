@@ -264,22 +264,81 @@ struct RobloxStatus {
     supported: bool,
 }
 
+/// Windows process-list API declarations. Using Toolhelp avoids launching
+/// tasklist.exe (and the transient console window it creates) on every poll.
+#[cfg(target_os = "windows")]
+mod process_check {
+    use std::{ffi::c_void, mem};
+
+    type Handle = *mut c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dwSize: u32,
+        cntUsage: u32,
+        th32ProcessID: u32,
+        th32DefaultHeapID: usize,
+        th32ModuleID: u32,
+        cntThreads: u32,
+        th32ParentProcessID: u32,
+        pcPriClassBase: i32,
+        dwFlags: u32,
+        szExeFile: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    pub fn is_roblox_running() -> Result<bool, String> {
+        // SAFETY: The snapshot handle is checked before use, the entry structure
+        // is initialized with its required size, and the handle is always closed.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot as isize == INVALID_HANDLE_VALUE {
+                return Err("Windows could not create a process snapshot.".into());
+            }
+
+            let mut entry: ProcessEntry32W = mem::zeroed();
+            entry.dwSize = mem::size_of::<ProcessEntry32W>() as u32;
+
+            let mut found = false;
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    let end = entry.szExeFile.iter().position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                    if name.eq_ignore_ascii_case("RobloxPlayerBeta.exe") {
+                        found = true;
+                        break;
+                    }
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+
+            CloseHandle(snapshot);
+            Ok(found)
+        }
+    }
+}
+
 /// Informational process-presence check only. This does not open, inspect,
 /// attach to, or modify the Roblox process.
 #[tauri::command]
 fn get_roblox_status() -> Result<RobloxStatus, String> {
     #[cfg(target_os = "windows")]
     {
-        let output = Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq RobloxPlayerBeta.exe", "/FO", "CSV", "/NH"])
-            .output()
-            .map_err(|e| format!("Could not query the Windows process list: {e}"))?;
-        if !output.status.success() {
-            return Err("Windows tasklist returned an error.".into());
-        }
-        let listing = String::from_utf8_lossy(&output.stdout);
         return Ok(RobloxStatus {
-            running: listing.to_ascii_lowercase().contains("robloxplayerbeta.exe"),
+            running: process_check::is_roblox_running()?,
             supported: true,
         });
     }
