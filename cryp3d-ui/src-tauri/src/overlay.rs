@@ -29,9 +29,9 @@ mod win32_overlay {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen,
-        CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GetDC, GetStockObject, LineTo,
-        MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, HBITMAP, HDC,
-        HGDIOBJ, NULL_BRUSH, PS_SOLID, SRCCOPY, TRANSPARENT,
+        CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GdiFlush, GetDC, GetStockObject,
+        LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, HBITMAP,
+        HDC, HGDIOBJ, NULL_BRUSH, PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -39,8 +39,8 @@ mod win32_overlay {
         EnumWindows, GetClientRect, GetForegroundWindow, GetWindow, GetWindowThreadProcessId,
         IsWindowVisible, PeekMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos,
         ShowWindow, TranslateMessage, GW_OWNER, HWND_TOPMOST, LWA_COLORKEY, MSG, PM_REMOVE,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const CLASS_NAME: &[u16] = &[
@@ -227,6 +227,7 @@ mod win32_overlay {
                     h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
 
                 let hdc = GetDC(self.hwnd);
                 if hdc.is_null() {
@@ -317,6 +318,7 @@ mod win32_overlay {
                 DeleteObject(fov_pen as HGDIOBJ);
 
                 BitBlt(hdc, 0, 0, w, h, self.mem_dc, 0, 0, SRCCOPY);
+                GdiFlush();
                 ReleaseDC(self.hwnd, hdc);
             }
         }

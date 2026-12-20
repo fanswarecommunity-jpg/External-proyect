@@ -18,6 +18,8 @@ pub struct FrameSnapshot {
     pub fov_deg: f32,
     pub local_team_color: i32,
     pub local_neutral: bool,
+    pub player_count: usize,
+    pub char_count: usize,
     pub entities: Vec<EntitySnapshot>,
 }
 
@@ -202,83 +204,99 @@ mod reader {
                 player_map.insert(pname, team_color);
             }
         }
+        let player_count = player_map.len();
 
-        // Match character Models inside Workspace (and 1st-level Folders) by player name.
-        let mut entities = Vec::new();
-        if !player_map.is_empty() {
-            let mut candidates = read_children(proc, offs, workspace);
-            let mut extra = Vec::new();
-            for &child in &candidates {
-                if read_class_name(proc, offs, child).as_deref() == Some("Folder") {
-                    extra.extend(read_children(proc, offs, child));
+        // Collect candidate Models inside Workspace (direct children + 1 level of Folder/Model containers).
+        let top_children = read_children(proc, offs, workspace);
+        let mut candidates = Vec::with_capacity(top_children.len());
+        for child in top_children {
+            candidates.push(child);
+            if let Some(cname) = read_class_name(proc, offs, child) {
+                if cname == "Folder" || (cname == "Model" && read_instance_name(proc, offs, child).map_or(true, |n| !player_map.contains_key(&n))) {
+                    candidates.extend(read_children(proc, offs, child));
                 }
             }
-            candidates.extend(extra);
+        }
 
-            for model in candidates.into_iter().take(MAX_CHILDREN) {
-                if read_class_name(proc, offs, model).as_deref() != Some("Model") {
+        let mut char_count = 0usize;
+        let mut entities = Vec::new();
+        let solo_mode = player_map.is_empty();
+
+        for model in candidates.into_iter().take(MAX_CHILDREN) {
+            if read_class_name(proc, offs, model).as_deref() != Some("Model") {
+                continue;
+            }
+            let Some(mname) = read_instance_name(proc, offs, model) else {
+                continue;
+            };
+            let team_color = if solo_mode {
+                -1
+            } else if let Some(&tc) = player_map.get(&mname) {
+                tc
+            } else {
+                continue;
+            };
+            if !solo_mode {
+                char_count += 1;
+            }
+
+            let mut health = 100.0_f32;
+            let mut max_health = 100.0_f32;
+            let mut has_humanoid = false;
+            let mut head_pos = None;
+            let mut root_pos = None;
+
+            for part in read_children(proc, offs, model) {
+                let Some(cname) = read_class_name(proc, offs, part) else {
+                    continue;
+                };
+                if cname == "Humanoid" {
+                    has_humanoid = true;
+                    if let Some(h) = proc.read::<f32>(part + offs.humanoid_health_xml) {
+                        if h.is_finite() {
+                            health = h;
+                        }
+                    }
+                    if let Some(mh) = proc.read::<f32>(part + offs.humanoid_max_health) {
+                        if mh.is_finite() && mh > 0.0 {
+                            max_health = mh;
+                        }
+                    }
                     continue;
                 }
-                let Some(mname) = read_instance_name(proc, offs, model) else {
-                    continue;
-                };
-                let Some(&team_color) = player_map.get(&mname) else {
-                    continue;
-                };
-
-                let mut health = 100.0_f32;
-                let mut max_health = 100.0_f32;
-                let mut has_humanoid = false;
-                let mut head_pos = None;
-                let mut root_pos = None;
-
-                for part in read_children(proc, offs, model) {
-                    let Some(cname) = read_class_name(proc, offs, part) else {
+                if matches!(cname.as_str(), "Part" | "MeshPart" | "BasePart") {
+                    let Some(pname) = read_instance_name(proc, offs, part) else {
                         continue;
                     };
-                    if cname == "Humanoid" {
-                        has_humanoid = true;
-                        if let Some(h) = proc.read::<f32>(part + offs.humanoid_health_xml) {
-                            if h.is_finite() {
-                                health = h;
-                            }
+                    if pname == "Head" {
+                        if let Some(pos) = read_part_pos(proc, offs, part) {
+                            head_pos = Some(pos);
                         }
-                        if let Some(mh) = proc.read::<f32>(part + offs.humanoid_max_health) {
-                            if mh.is_finite() && mh > 0.0 {
-                                max_health = mh;
-                            }
-                        }
-                        continue;
-                    }
-                    if matches!(cname.as_str(), "Part" | "MeshPart" | "BasePart") {
-                        let Some(pname) = read_instance_name(proc, offs, part) else {
-                            continue;
-                        };
-                        if pname == "Head" {
-                            if let Some(pos) = read_part_pos(proc, offs, part) {
-                                head_pos = Some(pos);
-                            }
-                        } else if pname == "HumanoidRootPart" || (root_pos.is_none() && (pname == "Torso" || pname == "UpperTorso")) {
-                            if let Some(pos) = read_part_pos(proc, offs, part) {
-                                root_pos = Some(pos);
-                            }
+                    } else if pname == "HumanoidRootPart"
+                        || (root_pos.is_none() && (pname == "Torso" || pname == "UpperTorso"))
+                    {
+                        if let Some(pos) = read_part_pos(proc, offs, part) {
+                            root_pos = Some(pos);
                         }
                     }
                 }
-
-                if !has_humanoid || health <= 0.0 || (head_pos.is_none() && root_pos.is_none()) {
-                    continue;
-                }
-
-                entities.push(EntitySnapshot {
-                    name: mname,
-                    team_color,
-                    health,
-                    max_health,
-                    head_pos,
-                    root_pos,
-                });
             }
+
+            if !has_humanoid || health <= 0.0 || (head_pos.is_none() && root_pos.is_none()) {
+                continue;
+            }
+            if solo_mode {
+                char_count += 1;
+            }
+
+            entities.push(EntitySnapshot {
+                name: mname,
+                team_color,
+                health,
+                max_health,
+                head_pos,
+                root_pos,
+            });
         }
 
         Ok(FrameSnapshot {
@@ -288,6 +306,8 @@ mod reader {
             fov_deg,
             local_team_color,
             local_neutral,
+            player_count,
+            char_count,
             entities,
         })
     }

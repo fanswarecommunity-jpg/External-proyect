@@ -65,6 +65,7 @@ pub struct EngineStatus {
     pub entity_count: usize,
     pub offsets_meta: OffsetMetadata,
     pub last_error: Option<String>,
+    pub debug_summary: String,
 }
 
 pub struct EngineState {
@@ -85,6 +86,7 @@ impl EngineState {
             entity_count: 0,
             offsets_meta: offsets.meta.clone(),
             last_error: None,
+            debug_summary: String::new(),
         };
         Ok(Self {
             config: Arc::new(RwLock::new(EngineConfig::default())),
@@ -112,6 +114,7 @@ impl EngineState {
                 entity_count: 0,
                 offsets_meta: self.offsets.meta.clone(),
                 last_error: Some("Status lock poisoned.".into()),
+                debug_summary: String::new(),
             })
     }
 
@@ -122,6 +125,7 @@ impl EngineState {
             st.pid = None;
             st.place_id = 0;
             st.entity_count = 0;
+            st.debug_summary.clear();
         }
     }
 
@@ -268,7 +272,20 @@ mod win32_worker {
                     if let Ok(mut st) = status.write() {
                         st.place_id = snap.place_id;
                         st.entity_count = snap.entities.len();
-                        st.last_error = None;
+                        if overlay.is_some() {
+                            st.last_error = None;
+                        }
+                        st.debug_summary = format!(
+                            "players={} chars={} entities={} focused={} esp={} aim={} trig={} ov={}",
+                            snap.player_count,
+                            snap.char_count,
+                            snap.entities.len(),
+                            focused,
+                            cfg.esp_on,
+                            cfg.aim_on,
+                            cfg.trig_on,
+                            overlay.is_some()
+                        );
                     }
 
                     let mut boxes = Vec::new();
@@ -281,8 +298,12 @@ mod win32_worker {
                     let mut trigger_hit = false;
 
                     for ent in &snap.entities {
-                        // Team check when neither player is neutral and both have valid team colors.
-                        if !snap.local_neutral && snap.local_team_color >= 0 && ent.team_color == snap.local_team_color {
+                        // Team check when neither player is neutral and team color is non-default (194 = Medium stone grey).
+                        if !snap.local_neutral
+                            && snap.local_team_color > 0
+                            && snap.local_team_color != 194
+                            && ent.team_color == snap.local_team_color
+                        {
                             continue;
                         }
 

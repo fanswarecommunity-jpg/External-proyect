@@ -146,7 +146,7 @@
         : engineAttached && eng
           ? eng.last_error
             ? `PID ${eng.pid} · Error: ${eng.last_error}. Click to detach.`
-            : `Attached to PID ${eng.pid} (Place ${eng.place_id}) · Offsets ${eng.offsets_meta.client_version}. Click to detach.`
+            : `Attached PID ${eng.pid} (Place ${eng.place_id}) · ${eng.debug_summary || "waiting"} · Click to detach.`
           : status.running
             ? "RobloxPlayerBeta.exe is running. Click to attach Cryp3d external engine."
             : "Waiting for RobloxPlayerBeta.exe.";
