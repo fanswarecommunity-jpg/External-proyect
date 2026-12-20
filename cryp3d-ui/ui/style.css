@@ -415,3 +415,23 @@ button { font-family: inherit; color: inherit; }
 /* Single full-width column (Visuals) */
 .col.span2 { grid-column: 1 / -1; }
 .beta-card .card-b { padding-bottom: 12px; }
+
+
+/* Informational Roblox process indicator */
+.roblox-status {
+  height: 28px; display: inline-flex; align-items: center; gap: 7px;
+  padding: 0 9px; border: 1px solid rgba(255,255,255,.12);
+  border-radius: 8px; background: rgba(255,255,255,.045);
+  color: rgba(255,255,255,.72); font: 600 10px/1 "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+}
+.roblox-status i {
+  width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.35);
+  box-shadow: 0 0 0 3px rgba(255,255,255,.06);
+}
+.roblox-status[data-state="open"] { color: #5eead4; border-color: rgba(94,234,212,.22); }
+.roblox-status[data-state="open"] i { background: #5eead4; box-shadow: 0 0 0 3px rgba(94,234,212,.12); }
+.roblox-status[data-state="closed"] i { background: rgba(255,255,255,.35); }
+.roblox-status[data-state="unsupported"] { color: rgba(255,255,255,.45); }
+.roblox-status[data-state="error"] { color: #fca5a5; border-color: rgba(248,113,113,.25); }
+.roblox-status[data-state="error"] i { background: #f87171; box-shadow: 0 0 0 3px rgba(248,113,113,.12); }
