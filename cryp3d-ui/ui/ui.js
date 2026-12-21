@@ -17,8 +17,8 @@
     "vis.skin": false, "cfg.preset": "", "os.mode": "",
   };
   const RANGE = { // key: [min, max, unit]
-    "aim.smooth": [0, 100, "%"], "aim.stick": [0, 100, "%"], "trig.react": [0, 500, " ms"],
-    "sil.fov": [10, 360, "°"], "sil.hit": [0, 100, "%"], "dl.stick": [0, 100, "%"], "dl.react": [0, 500, " ms"],
+    "aim.smooth": [1, 100, "%"], "aim.stick": [1, 100, "%"], "trig.react": [0, 500, " ms"],
+    "sil.fov": [10, 360, "°"], "sil.hit": [0, 100, "%"], "dl.stick": [1, 100, "%"], "dl.react": [0, 500, " ms"],
     "str.amt": [0, 100, "%"],
   };
   const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };

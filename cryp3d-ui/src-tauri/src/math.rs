@@ -145,8 +145,8 @@ pub fn world_to_screen(
 }
 
 /// Computes integer relative mouse movement toward `target` from `center`.
-/// `smooth_pct` (0..=100): higher = slower/smoother; 0 = instant snap.
-/// `stick_pct` (0..=100): scales aggressiveness within close range.
+/// `smooth_pct` (1..=100): higher = slower/smoother; lower = snappier.
+/// `stick_pct` (1..=100): scales tracking strength and close-range stickiness.
 pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (i32, i32) {
     if !target.x.is_finite() || !target.y.is_finite() || !center.x.is_finite() || !center.y.is_finite() {
         return (0, 0);
@@ -155,16 +155,28 @@ pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (
     let dx = target.x - center.x;
     let dy = target.y - center.y;
 
-    // Map smooth_pct (0..=100) to divisor (1.0 ..= 18.0)
-    let smooth_div = 1.0 + (smooth_pct.min(100) as f32 / 100.0) * 17.0;
-    // Map stick_pct (0..=100) to gain (0.35 ..= 1.25)
-    let gain = 0.35 + (stick_pct.min(100) as f32 / 100.0) * 0.90;
+    let s = smooth_pct.clamp(1, 100) as f32;
+    let k = stick_pct.clamp(1, 100) as f32;
+
+    // Lighter smoothness curve: 1% -> 1.0, 100% -> 10.0
+    let smooth_div = 1.0 + ((s - 1.0) / 99.0) * 9.0;
+    // Stronger stickiness gain: 1% -> 0.55, 100% -> 1.85
+    let gain = 0.55 + ((k - 1.0) / 99.0) * 1.30;
 
     let step_x = (dx / smooth_div) * gain;
     let step_y = (dy / smooth_div) * gain;
 
-    let ix = step_x.round().clamp(-120.0, 120.0) as i32;
-    let iy = step_y.round().clamp(-120.0, 120.0) as i32;
+    let mut ix = step_x.round().clamp(-140.0, 140.0) as i32;
+    let mut iy = step_y.round().clamp(-140.0, 140.0) as i32;
+
+    // Prevent rounding to 0 when slightly off-center so stickiness holds the target.
+    if ix == 0 && dx.abs() >= 1.5 && stick_pct >= 20 {
+        ix = if dx > 0.0 { 1 } else { -1 };
+    }
+    if iy == 0 && dy.abs() >= 1.5 && stick_pct >= 20 {
+        iy = if dy > 0.0 { 1 } else { -1 };
+    }
+
     (ix, iy)
 }
 

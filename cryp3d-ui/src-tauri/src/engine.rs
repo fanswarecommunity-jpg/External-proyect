@@ -488,8 +488,10 @@ mod win32_worker {
                         let bx = top_s.pos.x - box_w * 0.5;
                         let by = top_s.pos.y;
 
-                        let aim_los = !cfg.aim_wall
-                            || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles);
+                        let studs_to_head = snap.cam_pos.dist(head_w);
+                        let aim_los = studs_to_head <= 450.0
+                            && (!cfg.aim_wall
+                                || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles));
                         if aim_los {
                             if let Some(head_s) = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh) {
                                 let dx = head_s.pos.x - center.x;
@@ -511,7 +513,7 @@ mod win32_worker {
                         }
 
                         if cfg.esp_on {
-                            let studs = snap.cam_pos.dist(head_w).round() as i32;
+                            let studs = studs_to_head.round() as i32;
                             boxes.push(EspBox {
                                 x: bx.round() as i32,
                                 y: by.round() as i32,
@@ -560,7 +562,7 @@ mod win32_worker {
                                     prng_state ^= prng_state << 5;
                                     let roll = (prng_state % 100) as u8;
                                     if roll < cfg.sil_hit.min(100) {
-                                        let (dx, dy) = aim_delta(target_pos, center, 0, 100);
+                                        let (dx, dy) = aim_delta(target_pos, center, 1, 100);
                                         send_mouse_move(dx, dy);
                                     }
                                 }
@@ -569,10 +571,9 @@ mod win32_worker {
 
                         if (cfg.aim_on && is_mode_active(&cfg.aim_mode)) || cfg.dl_on {
                             if let Some((dist2d, target_pos)) = best_aim {
-                                let within_fov = !cfg.sil_show_fov || dist2d <= computed_fov_px as f32;
-                                if within_fov {
-                                    let smooth = if cfg.dl_on { 10 } else { cfg.aim_smooth };
-                                    let stick = if cfg.dl_on { cfg.dl_stick } else { cfg.aim_stick };
+                                if dist2d <= computed_fov_px as f32 {
+                                    let smooth = if cfg.dl_on { 10 } else { cfg.aim_smooth.max(1) };
+                                    let stick = if cfg.dl_on { cfg.dl_stick.max(1) } else { cfg.aim_stick.max(1) };
                                     let (dx, dy) = aim_delta(target_pos, center, smooth, stick);
                                     send_mouse_move(dx, dy);
                                 }
