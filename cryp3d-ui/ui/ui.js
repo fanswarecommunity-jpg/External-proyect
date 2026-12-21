@@ -14,7 +14,7 @@
     "av.spin": true,
     "str.on": false, "str.amt": 35,
     "sky.on": false, "sky.id": "", "sky.view": "current", "sky.time": "day",
-    "vis.skin": false, "cfg.preset": "",
+    "vis.skin": false, "cfg.preset": "", "os.mode": "",
   };
   const RANGE = { // key: [min, max, unit]
     "aim.smooth": [0, 100, "%"], "aim.stick": [0, 100, "%"], "trig.react": [0, 500, " ms"],
@@ -150,7 +150,7 @@
   );
 
   const world = col(
-    card({ icon: "stretch", title: "Stretch Resolution", desc: "Visual configuration — does not change your monitor", key: "str.on",
+    card({ icon: "stretch", title: "Stretch Resolution", desc: "Applies stretched display mode while Roblox is focused", key: "str.on",
       body: `<div class="stretch-demo"><i id="str-demo"></i></div>` + slider("str.amt", "Stretch Amount") }),
     card({ icon: "sky", title: "Custom Sky", desc: "Asset ID or local image", key: "sky.on",
       body: `<div class="inline"><input class="input" id="sky-id" data-key="sky.id" inputmode="numeric" maxlength="19" placeholder="Asset ID (e.g. 1234567890)" aria-label="Asset ID"></div>
@@ -158,7 +158,7 @@
           <span class="nm" id="up-name">Upload image<small>PNG, JPG or WEBP · or drop a file</small></span>
           <button type="button" class="btn" id="up-clear" hidden>Clear</button>
           <input type="file" id="up-file" accept="image/png,image/jpeg,image/webp" hidden></label>
-        <div class="note" style="padding-top:8px">Preview only. No game files or directories are modified.</div>` })
+        <div class="note" style="padding-top:8px">Preview only: Skybox* offsets are absent in Offsets.json and external handle is read-only.</div>` })
   ) + col(
     `<article class="card grow"><header class="card-h"><span class="ico">${IC.sky}</span><div class="ttl"><span class="ttl-line">Sky Preview</span><small>Current and custom sky</small></div></header>
       ${skyPreview}
@@ -222,10 +222,23 @@
     $("#sky-id-txt").textContent = S["sky.id"];
     // Visuals
     const st = $("#skin-status"); st.textContent = S["vis.skin"] ? "Enabled" : "Disabled"; st.classList.toggle("on", S["vis.skin"]);
+    const osPill = $("#os-mode");
+    if (osPill) {
+      const mode = S["os.mode"] === "win11" ? "win11" : "win10";
+      osPill.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.os === mode)));
+    }
     renderPresetCards();
     if (invoke) invoke("sync_settings", { config: S }).catch((err) => console.error("sync_settings failed:", err));
   }
   const set = (k, v) => { S[k] = v; save(); sync(); };
+
+  const osPill = $("#os-mode");
+  if (osPill) {
+    osPill.addEventListener("click", (e) => {
+      const b = e.target.closest("button[data-os]");
+      if (b) set("os.mode", b.dataset.os);
+    });
+  }
 
   // ---------- Delegated interactions ----------
   document.addEventListener("click", (e) => {
@@ -353,6 +366,11 @@
 
   // ---------- Boot ----------
   renderSaved(); sync();
+  if (invoke && !S["os.mode"]) {
+    invoke("get_windows_mode").then((m) => {
+      if (!S["os.mode"] && (m === "win10" || m === "win11")) set("os.mode", m);
+    }).catch(() => {});
+  }
   const tab = read(TAB); if (typeof tab === "string") $(`.tab[data-tab="${tab}"]`)?.click();
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => write(TAB, t.dataset.tab)));
 })();

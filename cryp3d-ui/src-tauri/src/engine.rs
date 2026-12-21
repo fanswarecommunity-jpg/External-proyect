@@ -54,6 +54,23 @@ pub struct EngineConfig {
     pub esp_chams: bool,
     #[serde(rename = "esp.life")]
     pub esp_life: bool,
+
+    #[serde(rename = "str.on")]
+    pub str_on: bool,
+    #[serde(rename = "str.amt")]
+    pub str_amt: u8,
+
+    #[serde(rename = "sky.on")]
+    pub sky_on: bool,
+    #[serde(rename = "sky.id")]
+    pub sky_id: String,
+    #[serde(rename = "sky.view")]
+    pub sky_view: String,
+    #[serde(rename = "sky.time")]
+    pub sky_time: String,
+
+    #[serde(rename = "os.mode")]
+    pub os_mode: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,7 +157,13 @@ impl EngineState {
             return Ok(self.get_status());
         }
 
-        let proc = crate::memory::ProcessHandle::attach("RobloxPlayerBeta.exe")?;
+        let win11_mode = self
+            .config
+            .read()
+            .map(|c| c.os_mode == "win11")
+            .unwrap_or(false);
+
+        let proc = crate::memory::ProcessHandle::attach_with_mode("RobloxPlayerBeta.exe", win11_mode)?;
         let pid = proc.pid;
 
         self.running.store(true, Ordering::SeqCst);
@@ -158,7 +181,7 @@ impl EngineState {
         std::thread::Builder::new()
             .name("cryp3d-engine".into())
             .spawn(move || {
-                win32_worker::run_loop(proc, config, offsets, running, status);
+                win32_worker::run_loop(proc, config, offsets, running, status, win11_mode);
             })
             .map_err(|e| format!("Failed to spawn engine thread: {e}"))?;
 
@@ -169,15 +192,19 @@ impl EngineState {
 #[cfg(target_os = "windows")]
 mod win32_worker {
     use super::*;
-    use crate::math::{aim_delta, world_to_screen, Vec2, Vec3};
+    use crate::math::{aim_delta, has_line_of_sight, world_to_screen, Vec2, Vec3};
     use crate::memory::ProcessHandle;
     use crate::overlay::{find_target_window, EspBox, OverlayFrame, OverlayWindow};
     use crate::roblox::read_frame_snapshot;
     use std::mem::{size_of, zeroed};
     use std::time::{Duration, Instant};
+    use windows_sys::Win32::Graphics::Gdi::{
+        ChangeDisplaySettingsW, EnumDisplaySettingsW, CDS_FULLSCREEN, DEVMODEW,
+        ENUM_CURRENT_SETTINGS,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, VK_RBUTTON,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, VK_LBUTTON, VK_RBUTTON,
     };
 
     fn is_mode_active(mode: &str) -> bool {
@@ -185,6 +212,10 @@ mod win32_worker {
             return true;
         }
         unsafe { (GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0 }
+    }
+
+    fn is_lbutton_down() -> bool {
+        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
     }
 
     fn send_mouse_move(dx: i32, dy: i32) {
@@ -220,14 +251,108 @@ mod win32_worker {
         }
     }
 
+    struct DisplayStretchGuard {
+        active: bool,
+        applied_amt: u8,
+        orig_w: u32,
+        orig_h: u32,
+    }
+
+    impl DisplayStretchGuard {
+        fn new() -> Self {
+            Self {
+                active: false,
+                applied_amt: 0,
+                orig_w: 0,
+                orig_h: 0,
+            }
+        }
+
+        fn update(&mut self, enable: bool, amt: u8) {
+            if !enable || amt == 0 {
+                self.restore();
+                return;
+            }
+            if self.active && self.applied_amt == amt {
+                return;
+            }
+            unsafe {
+                let mut cur: DEVMODEW = zeroed();
+                cur.dmSize = size_of::<DEVMODEW>() as u16;
+                if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut cur) == 0 {
+                    return;
+                }
+                if !self.active {
+                    self.orig_w = cur.dmPelsWidth;
+                    self.orig_h = cur.dmPelsHeight;
+                }
+                if self.orig_w == 0 || self.orig_h == 0 {
+                    return;
+                }
+                let scale = 1.0 - (amt.min(100) as f32 / 100.0) * 0.25;
+                let target_w = ((self.orig_w as f32) * scale).round() as u32;
+
+                let mut best: Option<DEVMODEW> = None;
+                let mut best_diff = u32::MAX;
+                let mut idx = 0u32;
+                let mut mode: DEVMODEW = zeroed();
+                mode.dmSize = size_of::<DEVMODEW>() as u16;
+                while EnumDisplaySettingsW(std::ptr::null(), idx, &mut mode) != 0 {
+                    idx += 1;
+                    if mode.dmPelsHeight == self.orig_h
+                        && mode.dmBitsPerPel == cur.dmBitsPerPel
+                        && mode.dmDisplayFrequency == cur.dmDisplayFrequency
+                    {
+                        let diff = mode.dmPelsWidth.abs_diff(target_w);
+                        if diff < best_diff {
+                            best_diff = diff;
+                            best = Some(mode);
+                        }
+                    }
+                    mode.dmSize = size_of::<DEVMODEW>() as u16;
+                }
+
+                if let Some(m) = best {
+                    if m.dmPelsWidth != cur.dmPelsWidth {
+                        if ChangeDisplaySettingsW(&m, CDS_FULLSCREEN) == 0 {
+                            self.active = true;
+                            self.applied_amt = amt;
+                        }
+                    } else {
+                        self.active = true;
+                        self.applied_amt = amt;
+                    }
+                }
+            }
+        }
+
+        fn restore(&mut self) {
+            if !self.active {
+                return;
+            }
+            unsafe {
+                ChangeDisplaySettingsW(std::ptr::null(), 0);
+            }
+            self.active = false;
+            self.applied_amt = 0;
+        }
+    }
+
+    impl Drop for DisplayStretchGuard {
+        fn drop(&mut self) {
+            self.restore();
+        }
+    }
+
     pub fn run_loop(
         proc: ProcessHandle,
         config: Arc<RwLock<EngineConfig>>,
         offsets: Arc<RobloxOffsets>,
         running: Arc<AtomicBool>,
         status: Arc<RwLock<EngineStatus>>,
+        win11_mode: bool,
     ) {
-        let mut overlay = match OverlayWindow::new() {
+        let mut overlay = match OverlayWindow::new_with_mode(win11_mode) {
             Ok(ov) => Some(ov),
             Err(err) => {
                 if let Ok(mut st) = status.write() {
@@ -237,6 +362,9 @@ mod win32_worker {
             }
         };
         let mut last_trigger = Instant::now() - Duration::from_secs(10);
+        let mut was_lbutton = false;
+        let mut prng_state: u32 = 0x9E37_79B9;
+        let mut stretch_guard = DisplayStretchGuard::new();
 
         while running.load(Ordering::SeqCst) {
             if !proc.is_alive() {
@@ -257,17 +385,21 @@ mod win32_worker {
             let win_info = find_target_window(proc.pid);
 
             let Some((_, rect, focused)) = win_info else {
-                if let Some(ref ov) = overlay {
+                stretch_guard.restore();
+                if let Some(ref mut ov) = overlay {
                     ov.hide();
                 }
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             };
 
+            stretch_guard.update(cfg.str_on && focused, cfg.str_amt);
+
             let vw = (rect.right - rect.left) as f32;
             let vh = (rect.bottom - rect.top) as f32;
+            let need_wallcheck = cfg.aim_wall || cfg.trig_wall;
 
-            match read_frame_snapshot(&proc, &offsets) {
+            match read_frame_snapshot(&proc, &offsets, need_wallcheck) {
                 Ok(snap) => {
                     if let Ok(mut st) = status.write() {
                         st.place_id = snap.place_id;
@@ -276,14 +408,19 @@ mod win32_worker {
                             st.last_error = None;
                         }
                         st.debug_summary = format!(
-                            "players={} chars={} entities={} focused={} esp={} aim={} trig={} ov={}",
+                            "os={} players={} chars={} entities={} obs={} focused={} esp={} aim={} sil={} trig={} str={} sky={} ov={}",
+                            if win11_mode { "win11" } else { "win10" },
                             snap.player_count,
                             snap.char_count,
                             snap.entities.len(),
+                            snap.obstacles.len(),
                             focused,
                             cfg.esp_on,
                             cfg.aim_on,
+                            cfg.sil_on,
                             cfg.trig_on,
+                            cfg.str_on,
+                            if cfg.sky_on { "gated" } else { "off" },
                             overlay.is_some()
                         );
                     }
@@ -333,17 +470,26 @@ mod win32_worker {
                         let bx = top_s.pos.x - box_w * 0.5;
                         let by = top_s.pos.y;
 
-                        if let Some(head_s) = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh) {
-                            let dx = head_s.pos.x - center.x;
-                            let dy = head_s.pos.y - center.y;
-                            let dist2d = (dx * dx + dy * dy).sqrt();
-                            if best_aim.map_or(true, |(best_d, _)| dist2d < best_d) {
-                                best_aim = Some((dist2d, head_s.pos));
+                        let aim_los = !cfg.aim_wall
+                            || has_line_of_sight(snap.cam_pos, head_w, &snap.obstacles);
+                        if aim_los {
+                            if let Some(head_s) = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh) {
+                                let dx = head_s.pos.x - center.x;
+                                let dy = head_s.pos.y - center.y;
+                                let dist2d = (dx * dx + dy * dy).sqrt();
+                                if best_aim.map_or(true, |(best_d, _)| dist2d < best_d) {
+                                    best_aim = Some((dist2d, head_s.pos));
+                                }
                             }
                         }
 
                         if center.x >= bx && center.x <= bx + box_w && center.y >= by && center.y <= by + box_h {
-                            trigger_hit = true;
+                            let trig_los = !cfg.trig_wall
+                                || has_line_of_sight(snap.cam_pos, root_w, &snap.obstacles)
+                                || has_line_of_sight(snap.cam_pos, head_w, &snap.obstacles);
+                            if trig_los {
+                                trigger_hit = true;
+                            }
                         }
 
                         if cfg.esp_on {
@@ -360,13 +506,17 @@ mod win32_worker {
                         }
                     }
 
-                    let fov_radius_px = if cfg.sil_show_fov {
+                    let fov_deg = if cfg.sil_fov > 1.0 { cfg.sil_fov } else { 90.0 };
+                    let computed_fov_px = {
                         let half_vfov = (snap.fov_deg * 0.5).to_radians().tan();
-                        let half_aim = (cfg.sil_fov.clamp(5.0, 180.0) * 0.5).to_radians().tan();
-                        Some(((half_aim / half_vfov.max(0.01)) * (vh * 0.5)).round() as i32)
-                    } else {
-                        None
+                        let half_aim = (fov_deg.clamp(5.0, 180.0) * 0.5).to_radians().tan();
+                        ((half_aim / half_vfov.max(0.01)) * (vh * 0.5)).round() as i32
                     };
+                    let draw_fov_px = if cfg.sil_show_fov { Some(computed_fov_px) } else { None };
+
+                    let lbutton_now = is_lbutton_down();
+                    let lbutton_pressed = lbutton_now && !was_lbutton;
+                    was_lbutton = lbutton_now;
 
                     if focused {
                         if let Some(ref mut ov) = overlay {
@@ -376,7 +526,7 @@ mod win32_worker {
                                     draw_boxes: cfg.esp_on && cfg.esp_boxes,
                                     draw_tracers: cfg.esp_on && cfg.esp_tracers,
                                     draw_life: cfg.esp_on && cfg.esp_life,
-                                    fov_radius_px,
+                                    fov_radius_px: draw_fov_px,
                                 };
                                 ov.render(rect, &frame);
                             } else {
@@ -384,9 +534,24 @@ mod win32_worker {
                             }
                         }
 
+                        if cfg.sil_on && lbutton_pressed {
+                            if let Some((dist2d, target_pos)) = best_aim {
+                                if dist2d <= computed_fov_px as f32 {
+                                    prng_state ^= prng_state << 13;
+                                    prng_state ^= prng_state >> 17;
+                                    prng_state ^= prng_state << 5;
+                                    let roll = (prng_state % 100) as u8;
+                                    if roll < cfg.sil_hit.min(100) {
+                                        let (dx, dy) = aim_delta(target_pos, center, 0, 100);
+                                        send_mouse_move(dx, dy);
+                                    }
+                                }
+                            }
+                        }
+
                         if (cfg.aim_on && is_mode_active(&cfg.aim_mode)) || cfg.dl_on {
                             if let Some((dist2d, target_pos)) = best_aim {
-                                let within_fov = fov_radius_px.map_or(true, |r| dist2d <= r as f32);
+                                let within_fov = !cfg.sil_show_fov || dist2d <= computed_fov_px as f32;
                                 if within_fov {
                                     let smooth = if cfg.dl_on { 10 } else { cfg.aim_smooth };
                                     let stick = if cfg.dl_on { cfg.dl_stick } else { cfg.aim_stick };
@@ -403,7 +568,7 @@ mod win32_worker {
                                 last_trigger = Instant::now();
                             }
                         }
-                    } else if let Some(ref ov) = overlay {
+                    } else if let Some(ref mut ov) = overlay {
                         ov.hide();
                     }
                 }
@@ -411,7 +576,7 @@ mod win32_worker {
                     if let Ok(mut st) = status.write() {
                         st.last_error = Some(err);
                     }
-                    if let Some(ref ov) = overlay {
+                    if let Some(ref mut ov) = overlay {
                         ov.hide();
                     }
                 }
@@ -420,7 +585,8 @@ mod win32_worker {
             std::thread::sleep(Duration::from_millis(8));
         }
 
-        if let Some(ref ov) = overlay {
+        stretch_guard.restore();
+        if let Some(ref mut ov) = overlay {
             ov.hide();
         }
     }

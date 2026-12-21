@@ -52,6 +52,7 @@ pub struct RobloxOffsets {
 
     // BasePart & Primitive
     pub basepart_primitive: usize,
+    pub basepart_transparency: usize,
     pub primitive_position: usize,
     pub primitive_rotation: usize,
     pub primitive_size: usize,
@@ -118,6 +119,7 @@ impl RobloxOffsets {
             humanoid_health_xml: req_offset(offsets, "Humanoid", "Health_XML")?,
             humanoid_max_health: req_offset(offsets, "Humanoid", "MaxHealth")?,
             basepart_primitive: req_offset(offsets, "BasePart", "Primitive")?,
+            basepart_transparency: req_offset(offsets, "BasePart", "Transparency")?,
             primitive_position: req_offset(offsets, "Primitive", "Position")?,
             primitive_rotation: req_offset(offsets, "Primitive", "Rotation")?,
             primitive_size: req_offset(offsets, "Primitive", "Size")?,

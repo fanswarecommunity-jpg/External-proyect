@@ -11,11 +11,19 @@ mod win32 {
         MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
 
     const MIN_USER_ADDR: usize = 0x10000;
     const MAX_USER_ADDR: usize = 0x7FFF_FFFF_FFFF;
+
+    #[repr(C)]
+    struct ModuleInfo {
+        lp_base_of_dll: *mut c_void,
+        size_of_image: u32,
+        entry_point: *mut c_void,
+    }
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -25,6 +33,29 @@ mod win32 {
             buffer: *mut c_void,
             number_of_bytes_to_read: usize,
             number_of_bytes_read: *mut usize,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32EnumProcessModulesEx(
+            h_process: HANDLE,
+            lph_module: *mut *mut c_void,
+            cb: u32,
+            lpcb_needed: *mut u32,
+            dw_filter_flag: u32,
+        ) -> i32;
+        fn K32GetModuleBaseNameW(
+            h_process: HANDLE,
+            h_module: *mut c_void,
+            lp_base_name: *mut u16,
+            n_size: u32,
+        ) -> u32;
+        fn K32GetModuleInformation(
+            h_process: HANDLE,
+            h_module: *mut c_void,
+            lpmodinfo: *mut ModuleInfo,
+            cb: u32,
         ) -> i32;
     }
 
@@ -53,15 +84,41 @@ mod win32 {
     }
 
     impl ProcessHandle {
+        #[allow(dead_code)]
         pub fn attach(exe_name: &str) -> Result<Self, String> {
+            Self::attach_with_mode(exe_name, false)
+        }
+
+        pub fn attach_with_mode(exe_name: &str, win11_mode: bool) -> Result<Self, String> {
             let pid = find_pid(exe_name)?
                 .ok_or_else(|| format!("{exe_name} is not running."))?;
-            let (base_addr, module_size) = find_main_module(pid, exe_name)?;
-            let handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
+
+            let handle = unsafe {
+                let h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid);
+                if (!h.is_null() && h != INVALID_HANDLE_VALUE) || !win11_mode {
+                    h
+                } else {
+                    OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+                }
+            };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
                 let err = unsafe { GetLastError() };
                 return Err(format!("OpenProcess failed for PID {pid} (Win32 error {err})."));
             }
+
+            let (base_addr, module_size) = match find_main_module(pid, exe_name) {
+                Ok(v) => v,
+                Err(toolhelp_err) if win11_mode => {
+                    find_main_module_psapi(handle, exe_name).map_err(|psapi_err| {
+                        format!("{toolhelp_err} (Win11 fallback also failed: {psapi_err})")
+                    })?
+                }
+                Err(e) => {
+                    unsafe { CloseHandle(handle) };
+                    return Err(e);
+                }
+            };
+
             let proc = Self {
                 pid,
                 base_addr,
@@ -271,6 +328,43 @@ mod win32 {
             }
             CloseHandle(snap);
             found.ok_or_else(|| format!("Module {module_name} not found in PID {pid}."))
+        }
+    }
+
+    fn find_main_module_psapi(handle: HANDLE, module_name: &str) -> Result<(usize, u32), String> {
+        unsafe {
+            let mut mods: [*mut c_void; 512] = [std::ptr::null_mut(); 512];
+            let mut needed: u32 = 0;
+            // LIST_MODULES_ALL = 0x03
+            if K32EnumProcessModulesEx(
+                handle,
+                mods.as_mut_ptr(),
+                (mods.len() * size_of::<*mut c_void>()) as u32,
+                &mut needed,
+                0x03,
+            ) == 0
+            {
+                let err = GetLastError();
+                return Err(format!("K32EnumProcessModulesEx failed (Win32 error {err})."));
+            }
+            let count = ((needed as usize) / size_of::<*mut c_void>()).min(mods.len());
+            let mut name_buf = [0u16; 260];
+            for &m in &mods[..count] {
+                if m.is_null() {
+                    continue;
+                }
+                let len = K32GetModuleBaseNameW(handle, m, name_buf.as_mut_ptr(), name_buf.len() as u32);
+                if len > 0 {
+                    let name = String::from_utf16_lossy(&name_buf[..len as usize]);
+                    if name.eq_ignore_ascii_case(module_name) {
+                        let mut info: ModuleInfo = zeroed();
+                        if K32GetModuleInformation(handle, m, &mut info, size_of::<ModuleInfo>() as u32) != 0 {
+                            return Ok((info.lp_base_of_dll as usize, info.size_of_image));
+                        }
+                    }
+                }
+            }
+            Err(format!("Module {module_name} not found via PSAPI."))
         }
     }
 }

@@ -28,20 +28,57 @@ mod win32_overlay {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen,
-        CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GdiFlush, GetDC, GetStockObject,
-        LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TextOutW, HBITMAP,
-        HDC, HGDIOBJ, NULL_BRUSH, PS_SOLID, SRCCOPY, TRANSPARENT,
+        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+        CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, FillRect, GdiFlush, GetDC,
+        GetStockObject, LineTo, MoveToEx, ReleaseDC, SelectObject, SetBkMode, SetTextColor,
+        TextOutW, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+        NULL_BRUSH, PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        EnumWindows, GetClientRect, GetForegroundWindow, GetWindow, GetWindowThreadProcessId,
-        IsWindowVisible, PeekMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos,
-        ShowWindow, TranslateMessage, GW_OWNER, HWND_TOPMOST, LWA_COLORKEY, MSG, PM_REMOVE,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
+        GetClientRect, GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
+        PeekMessageW, RegisterClassExW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+        TranslateMessage, GW_OWNER, HWND_TOPMOST, LWA_COLORKEY, MSG, PM_REMOVE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+        WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
+
+    #[repr(C)]
+    struct BlendFunction {
+        blend_op: u8,
+        blend_flags: u8,
+        source_constant_alpha: u8,
+        alpha_format: u8,
+    }
+
+    #[repr(C)]
+    struct Size {
+        cx: i32,
+        cy: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn UpdateLayeredWindow(
+            hwnd: HWND,
+            hdc_dst: HDC,
+            ppt_dst: *const POINT,
+            psize: *const Size,
+            hdc_src: HDC,
+            ppt_src: *const POINT,
+            cr_key: u32,
+            pblend: *const BlendFunction,
+            dw_flags: u32,
+        ) -> i32;
+        fn SetThreadDpiAwarenessContext(dpi_context: *mut c_void) -> *mut c_void;
+    }
+
+    const ULW_ALPHA: u32 = 0x0000_0002;
+    const AC_SRC_OVER: u8 = 0x00;
+    const AC_SRC_ALPHA: u8 = 0x01;
+    const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 
     const CLASS_NAME: &[u16] = &[
         b'C' as u16, b'r' as u16, b'y' as u16, b'p' as u16, b'3' as u16, b'd' as u16,
@@ -114,6 +151,11 @@ mod win32_overlay {
         hwnd: HWND,
         mem_dc: HDC,
         bmp: HBITMAP,
+        old_bmp: HGDIOBJ,
+        dib_bits: *mut u32,
+        win11_mode: bool,
+        visible: bool,
+        last_rect: RECT,
         width: i32,
         height: i32,
     }
@@ -121,6 +163,10 @@ mod win32_overlay {
     impl Drop for OverlayWindow {
         fn drop(&mut self) {
             unsafe {
+                if !self.mem_dc.is_null() && !self.old_bmp.is_null() {
+                    SelectObject(self.mem_dc, self.old_bmp);
+                    self.old_bmp = null_mut();
+                }
                 if !self.bmp.is_null() {
                     DeleteObject(self.bmp as HGDIOBJ);
                 }
@@ -135,8 +181,17 @@ mod win32_overlay {
     }
 
     impl OverlayWindow {
+        #[allow(dead_code)]
         pub fn new() -> Result<Self, String> {
+            Self::new_with_mode(false)
+        }
+
+        pub fn new_with_mode(win11_mode: bool) -> Result<Self, String> {
             unsafe {
+                if win11_mode {
+                    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 as *mut c_void);
+                }
+
                 let hinst = GetModuleHandleW(null());
                 let wc = WNDCLASSEXW {
                     cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -164,22 +219,33 @@ mod win32_overlay {
                 if hwnd.is_null() {
                     return Err("CreateWindowExW failed for overlay.".into());
                 }
-                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_COLORKEY);
+                if !win11_mode {
+                    SetLayeredWindowAttributes(hwnd, 0, 0, LWA_COLORKEY);
+                }
 
                 Ok(Self {
                     hwnd,
                     mem_dc: null_mut(),
                     bmp: null_mut(),
+                    old_bmp: null_mut(),
+                    dib_bits: null_mut(),
+                    win11_mode,
+                    visible: false,
+                    last_rect: zeroed(),
                     width: 0,
                     height: 0,
                 })
             }
         }
 
-        pub fn hide(&self) {
+        pub fn hide(&mut self) {
+            if !self.visible {
+                return;
+            }
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
+            self.visible = false;
         }
 
         pub fn pump_messages(&self) {
@@ -192,11 +258,15 @@ mod win32_overlay {
             }
         }
 
-        fn ensure_backbuffer(&mut self, screen_dc: HDC, w: i32, h: i32) {
+        fn ensure_backbuffer(&mut self, screen_dc: HDC, w: i32, h: i32) -> bool {
             if self.width == w && self.height == h && !self.mem_dc.is_null() && !self.bmp.is_null() {
-                return;
+                return true;
             }
             unsafe {
+                if !self.mem_dc.is_null() && !self.old_bmp.is_null() {
+                    SelectObject(self.mem_dc, self.old_bmp);
+                    self.old_bmp = null_mut();
+                }
                 if !self.bmp.is_null() {
                     DeleteObject(self.bmp as HGDIOBJ);
                     self.bmp = null_mut();
@@ -205,11 +275,50 @@ mod win32_overlay {
                     DeleteDC(self.mem_dc);
                     self.mem_dc = null_mut();
                 }
-                self.mem_dc = CreateCompatibleDC(screen_dc);
-                self.bmp = CreateCompatibleBitmap(screen_dc, w, h);
-                SelectObject(self.mem_dc, self.bmp as HGDIOBJ);
+                self.dib_bits = null_mut();
+
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                if mem_dc.is_null() {
+                    return false;
+                }
+
+                let bmp = if self.win11_mode {
+                    let mut bmi: BITMAPINFO = zeroed();
+                    bmi.bmiHeader = BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: w,
+                        biHeight: -h, // top-down DIB
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..zeroed()
+                    };
+                    let mut bits: *mut c_void = null_mut();
+                    let dib = CreateDIBSection(
+                        screen_dc,
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        &mut bits,
+                        null_mut(),
+                        0,
+                    );
+                    self.dib_bits = bits as *mut u32;
+                    dib
+                } else {
+                    CreateCompatibleBitmap(screen_dc, w, h)
+                };
+
+                if bmp.is_null() {
+                    DeleteDC(mem_dc);
+                    return false;
+                }
+
+                self.old_bmp = SelectObject(mem_dc, bmp as HGDIOBJ);
+                self.mem_dc = mem_dc;
+                self.bmp = bmp;
                 self.width = w;
                 self.height = h;
+                true
             }
         }
 
@@ -218,32 +327,53 @@ mod win32_overlay {
             let h = (rect.bottom - rect.top).max(1);
 
             unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    rect.left,
-                    rect.top,
-                    w,
-                    h,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                let rect_changed = rect.left != self.last_rect.left
+                    || rect.top != self.last_rect.top
+                    || rect.right != self.last_rect.right
+                    || rect.bottom != self.last_rect.bottom;
+
+                if !self.visible || rect_changed {
+                    let flags = SWP_NOACTIVATE
+                        | if self.visible { 0 } else { SWP_SHOWWINDOW }
+                        | if rect_changed { 0 } else { SWP_NOMOVE | SWP_NOSIZE };
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        rect.left,
+                        rect.top,
+                        w,
+                        h,
+                        flags,
+                    );
+                    if !self.visible {
+                        ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                        self.visible = true;
+                    }
+                    self.last_rect = rect;
+                }
 
                 let hdc = GetDC(self.hwnd);
                 if hdc.is_null() {
                     return;
                 }
-                self.ensure_backbuffer(hdc, w, h);
+                if !self.ensure_backbuffer(hdc, w, h) {
+                    ReleaseDC(self.hwnd, hdc);
+                    return;
+                }
 
-                let clear_brush = CreateSolidBrush(0);
-                let full_rc = RECT {
-                    left: 0,
-                    top: 0,
-                    right: w,
-                    bottom: h,
-                };
-                FillRect(self.mem_dc, &full_rc, clear_brush);
-                DeleteObject(clear_brush as HGDIOBJ);
+                if self.win11_mode && !self.dib_bits.is_null() {
+                    std::ptr::write_bytes(self.dib_bits, 0, (w as usize) * (h as usize));
+                } else {
+                    let clear_brush = CreateSolidBrush(0);
+                    let full_rc = RECT {
+                        left: 0,
+                        top: 0,
+                        right: w,
+                        bottom: h,
+                    };
+                    FillRect(self.mem_dc, &full_rc, clear_brush);
+                    DeleteObject(clear_brush as HGDIOBJ);
+                }
 
                 SetBkMode(self.mem_dc, TRANSPARENT as i32);
                 SetTextColor(self.mem_dc, rgb(240, 240, 245));
@@ -308,7 +438,8 @@ mod win32_overlay {
 
                     let wide: Vec<u16> = b.name.encode_utf16().collect();
                     if !wide.is_empty() {
-                        TextOutW(self.mem_dc, b.x, b.y - 16, wide.as_ptr(), wide.len() as i32);
+                        let text_y = (b.y - 16).max(2);
+                        TextOutW(self.mem_dc, b.x, text_y, wide.as_ptr(), wide.len() as i32);
                     }
                 }
 
@@ -317,8 +448,39 @@ mod win32_overlay {
                 DeleteObject(tracer_pen as HGDIOBJ);
                 DeleteObject(fov_pen as HGDIOBJ);
 
-                BitBlt(hdc, 0, 0, w, h, self.mem_dc, 0, 0, SRCCOPY);
                 GdiFlush();
+                if self.win11_mode && !self.dib_bits.is_null() {
+                    // GDI writes 0 into the alpha channel; mark any drawn pixel opaque for ULW_ALPHA.
+                    let len = (w as usize) * (h as usize);
+                    let pixels = std::slice::from_raw_parts_mut(self.dib_bits, len);
+                    for px in pixels {
+                        if (*px & 0x00FF_FFFF) != 0 {
+                            *px |= 0xFF00_0000;
+                        }
+                    }
+                    let dst_pt = POINT { x: rect.left, y: rect.top };
+                    let src_pt = POINT { x: 0, y: 0 };
+                    let sz = Size { cx: w, cy: h };
+                    let blend = BlendFunction {
+                        blend_op: AC_SRC_OVER,
+                        blend_flags: 0,
+                        source_constant_alpha: 255,
+                        alpha_format: AC_SRC_ALPHA,
+                    };
+                    UpdateLayeredWindow(
+                        self.hwnd,
+                        hdc,
+                        &dst_pt,
+                        &sz,
+                        self.mem_dc,
+                        &src_pt,
+                        0,
+                        &blend,
+                        ULW_ALPHA,
+                    );
+                } else {
+                    BitBlt(hdc, 0, 0, w, h, self.mem_dc, 0, 0, SRCCOPY);
+                }
                 ReleaseDC(self.hwnd, hdc);
             }
         }

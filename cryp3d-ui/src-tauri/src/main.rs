@@ -377,6 +377,41 @@ fn get_engine_status(state: State<'_, EngineState>) -> EngineStatus {
     state.get_status()
 }
 
+#[tauri::command]
+fn get_windows_mode() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct OsVersionInfoW {
+            dwOSVersionInfoSize: u32,
+            dwMajorVersion: u32,
+            dwMinorVersion: u32,
+            dwBuildNumber: u32,
+            dwPlatformId: u32,
+            szCSDVersion: [u16; 128],
+        }
+
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(lpVersionInformation: *mut OsVersionInfoW) -> i32;
+        }
+
+        unsafe {
+            let mut info: OsVersionInfoW = std::mem::zeroed();
+            info.dwOSVersionInfoSize = std::mem::size_of::<OsVersionInfoW>() as u32;
+            if RtlGetVersion(&mut info) == 0 && info.dwBuildNumber >= 22000 {
+                return "win11".into();
+            }
+        }
+        return "win10".into();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "win10".into()
+    }
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -407,7 +442,8 @@ fn main() {
             sync_settings,
             attach_roblox,
             detach_roblox,
-            get_engine_status
+            get_engine_status,
+            get_windows_mode
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;

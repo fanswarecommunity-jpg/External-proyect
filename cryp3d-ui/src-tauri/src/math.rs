@@ -168,6 +168,104 @@ pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (
     (ix, iy)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct WorldObstacle {
+    pub pos: Vec3,
+    pub rot: Mat3,
+    pub size: Vec3,
+}
+
+/// Tests whether a finite segment from `origin` along `dir` (unit vector) of length `max_dist`
+/// intersects an oriented bounding box (`center`, `rot` columns = local axes, full `size`).
+pub fn ray_intersects_obb(
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    box_center: Vec3,
+    box_rot: &Mat3,
+    box_size: Vec3,
+) -> bool {
+    if !origin.is_finite()
+        || !dir.is_finite()
+        || !max_dist.is_finite()
+        || max_dist <= 0.05
+        || !box_center.is_finite()
+        || !box_rot.is_finite()
+        || !box_size.is_finite()
+    {
+        return false;
+    }
+
+    let delta = origin.sub(box_center);
+    // Transform origin and direction into the OBB's local space using its orthonormal columns.
+    let ax_x = box_rot.right();
+    let ax_y = box_rot.up();
+    let ax_z = Vec3 {
+        x: box_rot.m[2],
+        y: box_rot.m[5],
+        z: box_rot.m[8],
+    };
+
+    let orig_local = [delta.dot(ax_x), delta.dot(ax_y), delta.dot(ax_z)];
+    let dir_local = [dir.dot(ax_x), dir.dot(ax_y), dir.dot(ax_z)];
+    let half = [
+        box_size.x.abs() * 0.5,
+        box_size.y.abs() * 0.5,
+        box_size.z.abs() * 0.5,
+    ];
+
+    let mut t_min = 0.05_f32;
+    let mut t_max = max_dist - 0.5;
+    if t_max <= t_min {
+        return false;
+    }
+
+    for i in 0..3 {
+        let o = orig_local[i];
+        let d = dir_local[i];
+        let h = half[i];
+        if d.abs() < 1e-6 {
+            if o < -h || o > h {
+                return false;
+            }
+        } else {
+            let inv_d = 1.0 / d;
+            let mut t1 = (-h - o) * inv_d;
+            let mut t2 = (h - o) * inv_d;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            t_min = t_min.max(t1);
+            t_max = t_max.min(t2);
+            if t_min > t_max {
+                return false;
+            }
+        }
+    }
+
+    true
+}
+
+/// Returns `true` if no obstacle blocks the segment between `cam_pos` and `target_pos`.
+pub fn has_line_of_sight(cam_pos: Vec3, target_pos: Vec3, obstacles: &[WorldObstacle]) -> bool {
+    let diff = target_pos.sub(cam_pos);
+    let dist = diff.dot(diff).sqrt();
+    if !dist.is_finite() || dist <= 0.5 {
+        return true;
+    }
+    let dir = Vec3 {
+        x: diff.x / dist,
+        y: diff.y / dist,
+        z: diff.z / dist,
+    };
+    for obs in obstacles {
+        if ray_intersects_obb(cam_pos, dir, dist, obs.pos, &obs.rot, obs.size) {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +312,29 @@ mod tests {
         );
         assert!(dx > 0);
         assert!(dy < 0);
+    }
+
+    #[test]
+    fn wallcheck_blocks_when_wall_is_between_camera_and_target() {
+        let cam = Vec3 { x: 0.0, y: 5.0, z: 0.0 };
+        let target = Vec3 { x: 0.0, y: 5.0, z: -30.0 };
+        let wall = WorldObstacle {
+            pos: Vec3 { x: 0.0, y: 5.0, z: -15.0 },
+            rot: identity_rot(),
+            size: Vec3 { x: 10.0, y: 10.0, z: 2.0 },
+        };
+        assert!(!has_line_of_sight(cam, target, &[wall]));
+    }
+
+    #[test]
+    fn wallcheck_allows_when_wall_is_beside_ray() {
+        let cam = Vec3 { x: 0.0, y: 5.0, z: 0.0 };
+        let target = Vec3 { x: 0.0, y: 5.0, z: -30.0 };
+        let side_wall = WorldObstacle {
+            pos: Vec3 { x: 12.0, y: 5.0, z: -15.0 },
+            rot: identity_rot(),
+            size: Vec3 { x: 4.0, y: 10.0, z: 2.0 },
+        };
+        assert!(has_line_of_sight(cam, target, &[side_wall]));
     }
 }

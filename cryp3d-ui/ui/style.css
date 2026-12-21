@@ -50,7 +50,38 @@ html, body {
 
 .window-controls {
   display: flex;
+  align-items: center;
   gap: 6px;
+}
+
+.os-pill {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 2px;
+}
+
+.os-pill button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-dim);
+  font: 600 11px/1 "Segoe UI", system-ui, sans-serif;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.os-pill button:hover {
+  color: var(--text);
+}
+
+.os-pill button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--text);
 }
 
 .win-btn {

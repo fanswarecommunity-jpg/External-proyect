@@ -13,6 +13,10 @@
     <header class="titlebar" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>Cryp3d</div>
       <div class="window-controls">
+        <div id="os-mode" class="os-pill" role="group" aria-label="Windows mode">
+          <button type="button" data-os="win10" aria-pressed="false" title="Use Windows 10 legacy overlay &amp; attach">Win10</button>
+          <button type="button" data-os="win11" aria-pressed="false" title="Use Windows 11 PerMonitorV2 &amp; layered overlay">Win11</button>
+        </div>
         <button id="btn-update" class="update-btn" title="Check for updates" aria-label="Check for updates">Check updates</button>
         <span id="roblox-status" class="roblox-status" data-state="checking" role="status" aria-live="polite"><i></i><span>Roblox: checking</span></span>
         <button id="btn-sound" class="win-btn" title="Sound on" aria-label="Toggle sound" aria-pressed="true">

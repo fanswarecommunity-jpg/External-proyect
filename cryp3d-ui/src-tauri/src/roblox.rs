@@ -1,4 +1,4 @@
-use crate::math::{Mat3, Vec3};
+use crate::math::{Mat3, Vec3, WorldObstacle};
 
 #[derive(Debug, Clone)]
 pub struct EntitySnapshot {
@@ -21,6 +21,7 @@ pub struct FrameSnapshot {
     pub player_count: usize,
     pub char_count: usize,
     pub entities: Vec<EntitySnapshot>,
+    pub obstacles: Vec<WorldObstacle>,
 }
 
 #[cfg(target_os = "windows")]
@@ -32,6 +33,7 @@ mod reader {
 
     const MAX_CHILDREN: usize = 4096;
     const MAX_PLAYERS: usize = 128;
+    const MAX_WORLD_PARTS: usize = 512;
     const MAX_COORD: f32 = 1_000_000.0;
 
     fn plausible_pos(p: Vec3) -> bool {
@@ -125,9 +127,41 @@ mod reader {
         Some(pos)
     }
 
+    fn read_part_obstacle(
+        proc: &ProcessHandle,
+        offs: &RobloxOffsets,
+        part: usize,
+    ) -> Option<WorldObstacle> {
+        let transparency: f32 = proc.read(part + offs.basepart_transparency).unwrap_or(0.0);
+        if transparency.is_finite() && transparency >= 0.95 {
+            return None;
+        }
+        let prim: usize = proc.read(part + offs.basepart_primitive)?;
+        if !is_valid_user_ptr(prim) {
+            return None;
+        }
+        let pos: Vec3 = proc.read(prim + offs.primitive_position)?;
+        let rot: Mat3 = proc.read(prim + offs.primitive_rotation)?;
+        let size: Vec3 = proc.read(prim + offs.primitive_size)?;
+        if !plausible_pos(pos)
+            || !rot.is_finite()
+            || !size.is_finite()
+            || size.x.abs() < 0.2
+            || size.y.abs() < 0.2
+            || size.z.abs() < 0.2
+            || size.x.abs() > 10_000.0
+            || size.y.abs() > 10_000.0
+            || size.z.abs() > 10_000.0
+        {
+            return None;
+        }
+        Some(WorldObstacle { pos, rot, size })
+    }
+
     pub fn read_frame_snapshot(
         proc: &ProcessHandle,
         offs: &RobloxOffsets,
+        collect_obstacles: bool,
     ) -> Result<FrameSnapshot, String> {
         if offs.fake_datamodel_pointer >= proc.module_size as usize {
             return Err("FakeDataModel RVA exceeds RobloxPlayerBeta.exe module size (build mismatch).".into());
@@ -190,6 +224,12 @@ mod reader {
             70.0
         };
 
+        let local_name = if local_player != 0 {
+            read_instance_name(proc, offs, local_player)
+        } else {
+            None
+        };
+
         // Collect all non-local players by name.
         let mut player_map: HashMap<String, i32> = HashMap::new();
         for p_inst in read_children(proc, offs, players_svc).into_iter().take(MAX_PLAYERS) {
@@ -220,15 +260,33 @@ mod reader {
 
         let mut char_count = 0usize;
         let mut entities = Vec::new();
+        let mut obstacles = Vec::new();
         let solo_mode = player_map.is_empty();
 
-        for model in candidates.into_iter().take(MAX_CHILDREN) {
-            if read_class_name(proc, offs, model).as_deref() != Some("Model") {
-                continue;
-            }
-            let Some(mname) = read_instance_name(proc, offs, model) else {
+        for inst in candidates.into_iter().take(MAX_CHILDREN) {
+            let Some(inst_class) = read_class_name(proc, offs, inst) else {
                 continue;
             };
+
+            if collect_obstacles
+                && obstacles.len() < MAX_WORLD_PARTS
+                && matches!(inst_class.as_str(), "Part" | "MeshPart" | "BasePart")
+            {
+                if let Some(obs) = read_part_obstacle(proc, offs, inst) {
+                    obstacles.push(obs);
+                }
+                continue;
+            }
+
+            if inst_class != "Model" {
+                continue;
+            }
+            let Some(mname) = read_instance_name(proc, offs, inst) else {
+                continue;
+            };
+            if local_name.as_deref() == Some(mname.as_str()) {
+                continue;
+            }
             let team_color = if solo_mode {
                 -1
             } else if let Some(&tc) = player_map.get(&mname) {
@@ -246,7 +304,7 @@ mod reader {
             let mut head_pos = None;
             let mut root_pos = None;
 
-            for part in read_children(proc, offs, model) {
+            for part in read_children(proc, offs, inst) {
                 let Some(cname) = read_class_name(proc, offs, part) else {
                     continue;
                 };
@@ -309,6 +367,7 @@ mod reader {
             player_count,
             char_count,
             entities,
+            obstacles,
         })
     }
 }
