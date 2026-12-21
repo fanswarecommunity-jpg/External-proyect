@@ -18,6 +18,8 @@ pub struct EngineConfig {
     pub aim_mode: String,
     #[serde(rename = "aim.wall")]
     pub aim_wall: bool,
+    #[serde(rename = "aim.predict")]
+    pub aim_predict: bool,
 
     #[serde(rename = "trig.on")]
     pub trig_on: bool,
@@ -192,10 +194,14 @@ impl EngineState {
 #[cfg(target_os = "windows")]
 mod win32_worker {
     use super::*;
-    use crate::math::{aim_delta, has_line_of_sight, world_to_screen, Vec2, Vec3, WorldObstacle};
+    use crate::math::{
+        aim_delta, aim_delta_accum, has_line_of_sight, predict_target_pos, world_to_screen, Vec2,
+        Vec3, WorldObstacle,
+    };
     use crate::memory::ProcessHandle;
     use crate::overlay::{find_target_window, EspBox, OverlayFrame, OverlayWindow};
     use crate::roblox::read_frame_snapshot;
+    use std::collections::HashMap;
     use std::mem::{size_of, zeroed};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -206,6 +212,12 @@ mod win32_worker {
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN,
         MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, VK_LBUTTON, VK_RBUTTON,
     };
+
+    struct VelocitySample {
+        last_pos: Vec3,
+        vel: Vec3,
+        last_time: Instant,
+    }
 
     fn is_mode_active(mode: &str) -> bool {
         if mode == "always" {
@@ -240,14 +252,16 @@ mod win32_worker {
         }
     }
 
-    fn send_left_click() {
+    fn send_left_button(down: bool) {
         unsafe {
-            let mut inputs: [INPUT; 2] = [zeroed(), zeroed()];
-            inputs[0].r#type = INPUT_MOUSE;
-            inputs[0].Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
-            inputs[1].r#type = INPUT_MOUSE;
-            inputs[1].Anonymous.mi.dwFlags = MOUSEEVENTF_LEFTUP;
-            SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+            let mut input: INPUT = zeroed();
+            input.r#type = INPUT_MOUSE;
+            input.Anonymous.mi.dwFlags = if down {
+                MOUSEEVENTF_LEFTDOWN
+            } else {
+                MOUSEEVENTF_LEFTUP
+            };
+            SendInput(1, &input, size_of::<INPUT>() as i32);
         }
     }
 
@@ -362,12 +376,18 @@ mod win32_worker {
             }
         };
         let mut last_trigger = Instant::now() - Duration::from_secs(10);
+        let mut trigger_acquired_at: Option<Instant> = None;
+        let mut trigger_release_at: Option<Instant> = None;
         let mut was_lbutton = false;
         let mut prng_state: u32 = 0x9E37_79B9;
         let mut stretch_guard = DisplayStretchGuard::new();
         let mut cached_obstacles: Vec<WorldObstacle> = Vec::new();
         let mut last_obs_scan = Instant::now() - Duration::from_secs(10);
         let mut last_place_id: u64 = 0;
+        let mut vel_map: HashMap<usize, VelocitySample> = HashMap::new();
+        let mut locked_target: Option<usize> = None;
+        let mut aim_rem_x: f32 = 0.0;
+        let mut aim_rem_y: f32 = 0.0;
 
         while running.load(Ordering::SeqCst) {
             if !proc.is_alive() {
@@ -443,13 +463,35 @@ mod win32_worker {
                         );
                     }
 
+                    let now = Instant::now();
+                    vel_map.retain(|_, v| now.duration_since(v.last_time) < Duration::from_secs(2));
+
+                    let fov_deg = if cfg.sil_fov > 1.0 { cfg.sil_fov } else { 90.0 };
+                    let max_screen_r = vw.hypot(vh);
+                    let computed_fov_px_f = if fov_deg >= 175.0 {
+                        max_screen_r
+                    } else {
+                        let half_vfov = (snap.fov_deg.clamp(10.0, 170.0) * 0.5).to_radians().tan();
+                        let half_aim = (fov_deg.clamp(5.0, 174.0) * 0.5).to_radians().tan();
+                        ((half_aim / half_vfov.max(0.01)) * (vh * 0.5)).min(max_screen_r * 2.0)
+                    };
+                    let computed_fov_px = computed_fov_px_f.round() as i32;
+                    let draw_fov_px = if cfg.sil_show_fov && fov_deg < 175.0 {
+                        Some(computed_fov_px)
+                    } else {
+                        None
+                    };
+
+                    let half_tan_v = (snap.fov_deg.clamp(10.0, 170.0) * 0.5).to_radians().tan().max(1e-5);
                     let mut boxes = Vec::new();
                     let center = Vec2 {
                         x: vw * 0.5,
                         y: vh * 0.5,
                     };
 
-                    let mut best_aim: Option<(f32, Vec2)> = None;
+                    let mut best_sil: Option<(f32, Vec2)> = None;
+                    let mut best_aim_closest: Option<(usize, f32, Vec2)> = None;
+                    let mut locked_aim_candidate: Option<(usize, f32, Vec2)> = None;
                     let mut trigger_hit = false;
 
                     for ent in &snap.entities {
@@ -464,6 +506,30 @@ mod win32_worker {
 
                         let head_w = ent.head_pos.or(ent.root_pos).unwrap_or_default();
                         let root_w = ent.root_pos.or(ent.head_pos).unwrap_or_default();
+
+                        // Update smoothed 3D velocity for Predict
+                        let mut vel = Vec3::default();
+                        if let Some(prev) = vel_map.get_mut(&ent.instance_addr) {
+                            let dt = now.duration_since(prev.last_time).as_secs_f32();
+                            if dt > 0.001 && dt < 0.25 {
+                                let inst_vel = head_w.sub(prev.last_pos).scale(1.0 / dt);
+                                if inst_vel.is_finite() && inst_vel.length() <= 250.0 {
+                                    vel = prev.vel.scale(0.65).add(inst_vel.scale(0.35));
+                                }
+                            }
+                            prev.last_pos = head_w;
+                            prev.vel = vel;
+                            prev.last_time = now;
+                        } else {
+                            vel_map.insert(
+                                ent.instance_addr,
+                                VelocitySample {
+                                    last_pos: head_w,
+                                    vel: Vec3::default(),
+                                    last_time: now,
+                                },
+                            );
+                        }
 
                         let top_w = Vec3 {
                             x: head_w.x,
@@ -486,24 +552,68 @@ mod win32_worker {
                         let box_h = (bot_s.pos.y - top_s.pos.y).abs().clamp(12.0, vh);
                         let box_w = box_h * 0.55;
                         let bx = top_s.pos.x - box_w * 0.5;
-                        let by = top_s.pos.y;
+                        let by = top_s.pos.y.min(bot_s.pos.y);
+
+                        let head_s = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh);
+                        let root_s = world_to_screen(root_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh);
 
                         let studs_to_head = snap.cam_pos.dist(head_w);
                         let aim_los = studs_to_head <= 450.0
                             && (!cfg.aim_wall
                                 || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles));
                         if aim_los {
-                            if let Some(head_s) = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh) {
-                                let dx = head_s.pos.x - center.x;
-                                let dy = head_s.pos.y - center.y;
-                                let dist2d = (dx * dx + dy * dy).sqrt();
-                                if best_aim.map_or(true, |(best_d, _)| dist2d < best_d) {
-                                    best_aim = Some((dist2d, head_s.pos));
+                            if let Some(hs) = head_s {
+                                let sil_dist = hs.pos.dist(center);
+                                if sil_dist <= computed_fov_px_f
+                                    && best_sil.map_or(true, |(best_d, _)| sil_dist < best_d)
+                                {
+                                    best_sil = Some((sil_dist, hs.pos));
+                                }
+
+                                let aim_world = if cfg.aim_predict {
+                                    predict_target_pos(head_w, vel, studs_to_head)
+                                } else {
+                                    head_w
+                                };
+                                let aim_pos = world_to_screen(
+                                    aim_world,
+                                    snap.cam_pos,
+                                    &snap.cam_rot,
+                                    snap.fov_deg,
+                                    vw,
+                                    vh,
+                                )
+                                .map(|sp| sp.pos)
+                                .unwrap_or(hs.pos);
+
+                                let dist2d = aim_pos.dist(center);
+                                if dist2d <= computed_fov_px_f {
+                                    if locked_target == Some(ent.instance_addr) {
+                                        locked_aim_candidate = Some((ent.instance_addr, dist2d, aim_pos));
+                                    }
+                                    if best_aim_closest.map_or(true, |(_, best_d, _)| dist2d < best_d) {
+                                        best_aim_closest = Some((ent.instance_addr, dist2d, aim_pos));
+                                    }
                                 }
                             }
                         }
 
-                        if center.x >= bx && center.x <= bx + box_w && center.y >= by && center.y <= by + box_h {
+                        // Triggerbot: only fires when the screen center (crosshair) is actually on the rival's head or body.
+                        let on_head = head_s.map_or(false, |hs| {
+                            let px_per_stud = (vh * 0.5) / (hs.depth * half_tan_v).max(1e-3);
+                            let head_rad = (0.68 * px_per_stud).clamp(3.0, 120.0);
+                            center.dist(hs.pos) <= head_rad
+                        });
+                        let on_body = root_s.map_or(false, |rs| {
+                            let px_per_stud = (vh * 0.5) / (rs.depth * half_tan_v).max(1e-3);
+                            let body_half_w = (0.95 * px_per_stud).clamp(3.0, 140.0);
+                            let body_top = head_s.map_or(rs.pos.y - 2.2 * px_per_stud, |hs| hs.pos.y - 0.3 * px_per_stud);
+                            let body_bot = rs.pos.y + 2.6 * px_per_stud;
+                            let y_min = body_top.min(body_bot);
+                            let y_max = body_top.max(body_bot);
+                            (center.x - rs.pos.x).abs() <= body_half_w && center.y >= y_min && center.y <= y_max
+                        });
+                        if on_head || on_body {
                             let trig_los = !cfg.trig_wall
                                 || has_line_of_sight(snap.cam_pos, root_w, &cached_obstacles)
                                 || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles);
@@ -526,21 +636,20 @@ mod win32_worker {
                         }
                     }
 
-                    let fov_deg = if cfg.sil_fov > 1.0 { cfg.sil_fov } else { 90.0 };
-                    let computed_fov_px = {
-                        let half_vfov = (snap.fov_deg * 0.5).to_radians().tan();
-                        let half_aim = (fov_deg.clamp(5.0, 180.0) * 0.5).to_radians().tan();
-                        ((half_aim / half_vfov.max(0.01)) * (vh * 0.5)).round() as i32
-                    };
-                    let draw_fov_px = if cfg.sil_show_fov { Some(computed_fov_px) } else { None };
-
                     let lbutton_now = is_lbutton_down();
                     let lbutton_pressed = lbutton_now && !was_lbutton;
                     was_lbutton = lbutton_now;
 
+                    if let Some(rel_at) = trigger_release_at {
+                        if Instant::now() >= rel_at {
+                            send_left_button(false);
+                            trigger_release_at = None;
+                        }
+                    }
+
                     if focused {
                         if let Some(ref mut ov) = overlay {
-                            if cfg.esp_on || cfg.sil_show_fov {
+                            if cfg.esp_on || draw_fov_px.is_some() {
                                 let frame = OverlayFrame {
                                     boxes,
                                     draw_boxes: cfg.esp_on && cfg.esp_boxes,
@@ -555,40 +664,71 @@ mod win32_worker {
                         }
 
                         if cfg.sil_on && lbutton_pressed {
-                            if let Some((dist2d, target_pos)) = best_aim {
-                                if dist2d <= computed_fov_px as f32 {
-                                    prng_state ^= prng_state << 13;
-                                    prng_state ^= prng_state >> 17;
-                                    prng_state ^= prng_state << 5;
-                                    let roll = (prng_state % 100) as u8;
-                                    if roll < cfg.sil_hit.min(100) {
-                                        let (dx, dy) = aim_delta(target_pos, center, 1, 100);
-                                        send_mouse_move(dx, dy);
-                                    }
-                                }
-                            }
-                        }
-
-                        if (cfg.aim_on && is_mode_active(&cfg.aim_mode)) || cfg.dl_on {
-                            if let Some((dist2d, target_pos)) = best_aim {
-                                if dist2d <= computed_fov_px as f32 {
-                                    let smooth = if cfg.dl_on { 10 } else { cfg.aim_smooth.max(1) };
-                                    let stick = if cfg.dl_on { cfg.dl_stick.max(1) } else { cfg.aim_stick.max(1) };
-                                    let (dx, dy) = aim_delta(target_pos, center, smooth, stick);
+                            if let Some((_, target_pos)) = best_sil {
+                                prng_state ^= prng_state << 13;
+                                prng_state ^= prng_state >> 17;
+                                prng_state ^= prng_state << 5;
+                                let roll = (prng_state % 100) as u8;
+                                if roll < cfg.sil_hit.min(100) {
+                                    let (dx, dy) = aim_delta(target_pos, center, 1, 100);
                                     send_mouse_move(dx, dy);
                                 }
                             }
                         }
 
+                        let aim_active = (cfg.aim_on && is_mode_active(&cfg.aim_mode)) || cfg.dl_on;
+                        if aim_active {
+                            let chosen = locked_aim_candidate.or(best_aim_closest);
+                            if let Some((addr, _, target_pos)) = chosen {
+                                locked_target = Some(addr);
+                                let smooth = if cfg.dl_on { 10 } else { cfg.aim_smooth.max(1) };
+                                let stick = if cfg.dl_on { cfg.dl_stick.max(1) } else { cfg.aim_stick.max(1) };
+                                let (dx, dy) = aim_delta_accum(
+                                    target_pos,
+                                    center,
+                                    smooth,
+                                    stick,
+                                    &mut aim_rem_x,
+                                    &mut aim_rem_y,
+                                );
+                                send_mouse_move(dx, dy);
+                            } else {
+                                locked_target = None;
+                                aim_rem_x = 0.0;
+                                aim_rem_y = 0.0;
+                            }
+                        } else {
+                            locked_target = None;
+                            aim_rem_x = 0.0;
+                            aim_rem_y = 0.0;
+                        }
+
                         if cfg.trig_on && trigger_hit && is_mode_active(&cfg.trig_mode) {
-                            let delay = Duration::from_millis(cfg.trig_react as u64);
-                            if last_trigger.elapsed() >= delay {
-                                send_left_click();
+                            let acquired = trigger_acquired_at.get_or_insert_with(Instant::now);
+                            let react_delay = Duration::from_millis(cfg.trig_react as u64);
+                            let click_cooldown = Duration::from_millis((cfg.trig_react as u64).max(35));
+                            if trigger_release_at.is_none()
+                                && acquired.elapsed() >= react_delay
+                                && last_trigger.elapsed() >= click_cooldown
+                            {
+                                send_left_button(true);
+                                trigger_release_at = Some(Instant::now() + Duration::from_millis(14));
                                 last_trigger = Instant::now();
                             }
+                        } else {
+                            trigger_acquired_at = None;
                         }
-                    } else if let Some(ref mut ov) = overlay {
-                        ov.hide();
+                    } else {
+                        locked_target = None;
+                        trigger_acquired_at = None;
+                        aim_rem_x = 0.0;
+                        aim_rem_y = 0.0;
+                        if trigger_release_at.take().is_some() {
+                            send_left_button(false);
+                        }
+                        if let Some(ref mut ov) = overlay {
+                            ov.hide();
+                        }
                     }
                 }
                 Err(err) => {
@@ -604,6 +744,9 @@ mod win32_worker {
             std::thread::sleep(Duration::from_millis(8));
         }
 
+        if trigger_release_at.take().is_some() {
+            send_left_button(false);
+        }
         stretch_guard.restore();
         if let Some(ref mut ov) = overlay {
             ov.hide();

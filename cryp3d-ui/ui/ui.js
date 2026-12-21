@@ -3,10 +3,12 @@
 (() => {
   "use strict";
 
+  const tauri = window.__TAURI__, invoke = tauri && tauri.core ? tauri.core.invoke : null;
+
   // ---------- State (persisted locally) ----------
   const STORE = "cryp3d.ui.v1", CONFIGS = "cryp3d.ui.configs", TAB = "cryp3d.ui.tab";
   const DEFAULTS = {
-    "aim.on": false, "aim.smooth": 50, "aim.stick": 40, "aim.mode": "rmb", "aim.wall": true,
+    "aim.on": false, "aim.smooth": 50, "aim.stick": 40, "aim.mode": "rmb", "aim.wall": true, "aim.predict": false,
     "trig.on": false, "trig.react": 120, "trig.wall": true, "trig.mode": "rmb",
     "sil.on": false, "sil.showFov": false, "sil.fov": 90, "sil.hit": 75,
     "dl.on": false, "dl.stick": 50, "dl.react": 150,
@@ -108,18 +110,18 @@
   // ---------- Presets (visual data only) ----------
   const PRESETS = {
     legit: { name: "LEGIT", cls: "legit", desc: "Subtle, human-looking profile with soft values and minimal overlays.",
-      v: { "aim.on": true, "aim.smooth": 72, "aim.stick": 35, "aim.mode": "rmb", "aim.wall": true, "trig.on": true, "trig.react": 140, "trig.wall": true, "trig.mode": "rmb",
+      v: { "aim.on": true, "aim.smooth": 72, "aim.stick": 35, "aim.mode": "rmb", "aim.wall": true, "aim.predict": false, "trig.on": true, "trig.react": 140, "trig.wall": true, "trig.mode": "rmb",
         "sil.on": false, "sil.showFov": false, "sil.fov": 40, "sil.hit": 60, "dl.on": false, "dl.stick": 30, "dl.react": 200,
         "esp.on": true, "esp.boxes": true, "esp.tracers": false, "esp.chams": false, "esp.life": true, "vis.skin": false } },
     rage: { name: "RAGE", cls: "rage", desc: "Maximum-intensity profile: aggressive values with every overlay enabled.",
-      v: { "aim.on": true, "aim.smooth": 8, "aim.stick": 90, "aim.mode": "always", "aim.wall": false, "trig.on": true, "trig.react": 15, "trig.wall": false, "trig.mode": "always",
+      v: { "aim.on": true, "aim.smooth": 8, "aim.stick": 90, "aim.mode": "always", "aim.wall": false, "aim.predict": true, "trig.on": true, "trig.react": 15, "trig.wall": false, "trig.mode": "always",
         "sil.on": true, "sil.showFov": true, "sil.fov": 180, "sil.hit": 100, "dl.on": true, "dl.stick": 85, "dl.react": 20,
         "esp.on": true, "esp.boxes": true, "esp.tracers": true, "esp.chams": true, "esp.life": true, "vis.skin": true } },
   };
   const modeName = (m) => (m === "rmb" ? "Right Mouse" : "Always");
   const groups = (p) => [
     ["Combat", [
-      ["Aimbot", p["aim.on"], `Smooth ${p["aim.smooth"]}% · Stick ${p["aim.stick"]}% · ${modeName(p["aim.mode"])}`],
+      ["Aimbot", p["aim.on"], `Smooth ${p["aim.smooth"]}% · Stick ${p["aim.stick"]}% · ${modeName(p["aim.mode"])}${p["aim.predict"] ? " · Predict" : ""}`],
       ["Triggerbot", p["trig.on"], `${p["trig.react"]} ms · ${modeName(p["trig.mode"])}`],
       ["Silent Aim", p["sil.on"], `FOV ${p["sil.fov"]}° · Hit ${p["sil.hit"]}%`],
       ["Death Lock", p["dl.on"], `Stick ${p["dl.stick"]}% · ${p["dl.react"]} ms`]]],
@@ -130,7 +132,7 @@
   // ---------- Templates per tab ----------
   const combat = col(
     card({ icon: "aim", title: "Aimbot", desc: "Targeting assist interface", key: "aim.on",
-      body: slider("aim.smooth", "Smoothness") + slider("aim.stick", "Stickiness") + seg("aim.mode", "Activation", MODES) + toggleRow("aim.wall", "Wall Check") }),
+      body: slider("aim.smooth", "Smoothness") + slider("aim.stick", "Stickiness") + seg("aim.mode", "Activation", MODES) + toggleRow("aim.wall", "Wall Check") + toggleRow("aim.predict", "Predict", "Predicts target movement") }),
     card({ icon: "bolt", title: "Triggerbot", desc: "Reaction timing interface", key: "trig.on",
       body: slider("trig.react", "Reaction Time") + toggleRow("trig.wall", "Wall Check") + seg("trig.mode", "Activation", MODES) })
   ) + col(
@@ -172,6 +174,8 @@
       body: `<div class="note" style="padding-top:2px;font-size:11px">This module is still in beta and may change. This switch only changes the interface state.</div>` })
   }</div>`;
 
+  const executor = "";
+
   const config = col(
     card({ icon: "save", title: "Save Your Config", desc: "Saved as a .c3d file in the app config folder",
       body: `<div class="inline"><input class="input" id="cfg-name" maxlength="24" placeholder="Config name" aria-label="Config name"><button type="button" class="btn primary" id="cfg-save">Save</button></div>
@@ -182,7 +186,7 @@
   ) + `<div class="col"><article class="card grow"><div class="pc" id="pc"></div></article></div>`;
 
   // ---------- Mount ----------
-  const mount = { combat, players, world, visuals, config };
+  const mount = { combat, players, world, visuals, executor, config };
   Object.entries(mount).forEach(([k, html]) => { document.getElementById(`panel-${k}`).innerHTML = html; });
 
   // ---------- Sync state -> DOM ----------
@@ -317,7 +321,6 @@
 
   // ---------- Config: save / import ----------
   // Configs are saved as .c3d files in the app config folder (Tauri); in a plain browser they fall back to localStorage.
-  const tauri = window.__TAURI__, invoke = tauri && tauri.core ? tauri.core.invoke : null;
   const store = {
     async list() { return invoke ? invoke("list_configs") : Object.keys(read(CONFIGS) || {}); },
     async save(n, d) { if (invoke) return invoke("save_config", { name: n, data: JSON.stringify(d) }); const a = read(CONFIGS) || {}; a[n] = d; write(CONFIGS, a); },

@@ -14,6 +14,14 @@ pub struct Vec2 {
     pub y: f32,
 }
 
+impl Vec2 {
+    pub fn dist(self, other: Self) -> f32 {
+        let dx = self.x - other.x;
+        let dy = self.y - other.y;
+        (dx * dx + dy * dy).sqrt()
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vec3 {
@@ -27,6 +35,14 @@ impl Vec3 {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 
+    pub fn add(self, other: Self) -> Self {
+        Self {
+            x: self.x + other.x,
+            y: self.y + other.y,
+            z: self.z + other.z,
+        }
+    }
+
     pub fn sub(self, other: Self) -> Self {
         Self {
             x: self.x - other.x,
@@ -35,13 +51,24 @@ impl Vec3 {
         }
     }
 
+    pub fn scale(self, s: f32) -> Self {
+        Self {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+        }
+    }
+
     pub fn dot(self, other: Self) -> f32 {
         self.x * other.x + self.y * other.y + self.z * other.z
     }
 
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
     pub fn dist(self, other: Self) -> f32 {
-        let d = self.sub(other);
-        d.dot(d).sqrt()
+        self.sub(other).length()
     }
 }
 
@@ -144,40 +171,99 @@ pub fn world_to_screen(
     })
 }
 
-/// Computes integer relative mouse movement toward `target` from `center`.
+/// Computes integer relative mouse movement toward `target` from `center` using a
+/// persistent sub-pixel remainder `(rem_x, rem_y)` so high smoothness never stalls
+/// on small deltas and high stickiness holds the target without ±1px jitter.
 /// `smooth_pct` (1..=100): higher = slower/smoother; lower = snappier.
-/// `stick_pct` (1..=100): scales tracking strength and close-range stickiness.
-pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (i32, i32) {
-    if !target.x.is_finite() || !target.y.is_finite() || !center.x.is_finite() || !center.y.is_finite() {
+/// `stick_pct` (1..=100): scales tracking strength and close-range magnetic stickiness.
+pub fn aim_delta_accum(
+    target: Vec2,
+    center: Vec2,
+    smooth_pct: u8,
+    stick_pct: u8,
+    rem_x: &mut f32,
+    rem_y: &mut f32,
+) -> (i32, i32) {
+    if !target.x.is_finite()
+        || !target.y.is_finite()
+        || !center.x.is_finite()
+        || !center.y.is_finite()
+    {
+        *rem_x = 0.0;
+        *rem_y = 0.0;
         return (0, 0);
     }
 
     let dx = target.x - center.x;
     let dy = target.y - center.y;
+    let dist = (dx * dx + dy * dy).sqrt();
 
     let s = smooth_pct.clamp(1, 100) as f32;
     let k = stick_pct.clamp(1, 100) as f32;
 
-    // Lighter smoothness curve: 1% -> 1.0, 100% -> 10.0
-    let smooth_div = 1.0 + ((s - 1.0) / 99.0) * 9.0;
-    // Stronger stickiness gain: 1% -> 0.55, 100% -> 1.85
-    let gain = 0.55 + ((k - 1.0) / 99.0) * 1.30;
+    // Smoothness curve: 1% -> 1.0 (instant), 50% -> ~10.2, 100% -> 27.0 (silky smooth)
+    let smooth_norm = (s - 1.0) / 99.0;
+    let smooth_div = 1.0 + smooth_norm.powf(1.55) * 26.0;
 
-    let step_x = (dx / smooth_div) * gain;
-    let step_y = (dy / smooth_div) * gain;
+    // Stickiness gain: 1% -> 0.65, 100% -> 2.40
+    let stick_norm = (k - 1.0) / 99.0;
+    let mut gain = 0.65 + stick_norm * 1.75;
 
-    let mut ix = step_x.round().clamp(-140.0, 140.0) as i32;
-    let mut iy = step_y.round().clamp(-140.0, 140.0) as i32;
-
-    // Prevent rounding to 0 when slightly off-center so stickiness holds the target.
-    if ix == 0 && dx.abs() >= 1.5 && stick_pct >= 20 {
-        ix = if dx > 0.0 { 1 } else { -1 };
+    // Close-range magnetic stickiness: boosts lock-on within 28px of crosshair
+    if dist < 28.0 && stick_pct >= 20 {
+        let proximity = 1.0 - (dist / 28.0);
+        gain *= 1.0 + proximity * (0.35 + stick_norm * 0.75);
     }
-    if iy == 0 && dy.abs() >= 1.5 && stick_pct >= 20 {
-        iy = if dy > 0.0 { 1 } else { -1 };
+
+    // Never overshoot the target in a single frame
+    let factor = (gain / smooth_div).clamp(0.01, 1.0);
+    let step_x = dx * factor;
+    let step_y = dy * factor;
+
+    if !rem_x.is_finite() {
+        *rem_x = 0.0;
     }
+    if !rem_y.is_finite() {
+        *rem_y = 0.0;
+    }
+
+    // Reset remainder if direction reversed so we don't lag behind
+    if (*rem_x > 0.0 && step_x < 0.0) || (*rem_x < 0.0 && step_x > 0.0) {
+        *rem_x = 0.0;
+    }
+    if (*rem_y > 0.0 && step_y < 0.0) || (*rem_y < 0.0 && step_y > 0.0) {
+        *rem_y = 0.0;
+    }
+
+    *rem_x += step_x;
+    *rem_y += step_y;
+
+    let ix = rem_x.trunc().clamp(-140.0, 140.0) as i32;
+    let iy = rem_y.trunc().clamp(-140.0, 140.0) as i32;
+    *rem_x -= ix as f32;
+    *rem_y -= iy as f32;
 
     (ix, iy)
+}
+
+pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (i32, i32) {
+    let mut rx = 0.0;
+    let mut ry = 0.0;
+    aim_delta_accum(target, center, smooth_pct, stick_pct, &mut rx, &mut ry)
+}
+
+/// Predicts future 3D world position from current position and smoothed velocity (studs/s).
+pub fn predict_target_pos(pos: Vec3, vel: Vec3, dist_studs: f32) -> Vec3 {
+    if !pos.is_finite() || !vel.is_finite() || !dist_studs.is_finite() {
+        return pos;
+    }
+    let lead_s = (0.065 + (dist_studs.max(0.0) / 900.0)).clamp(0.05, 0.18);
+    let pred = pos.add(vel.scale(lead_s));
+    if pred.is_finite() {
+        pred
+    } else {
+        pos
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -348,5 +434,43 @@ mod tests {
             size: Vec3 { x: 4.0, y: 10.0, z: 2.0 },
         };
         assert!(has_line_of_sight(cam, target, &[side_wall]));
+    }
+
+    #[test]
+    fn aim_delta_accumulates_subpixel_steps() {
+        let target = Vec2 { x: 963.0, y: 540.0 };
+        let center = Vec2 { x: 960.0, y: 540.0 };
+        let mut rx = 0.0;
+        let mut ry = 0.0;
+        let mut total_x = 0;
+        for _ in 0..30 {
+            let (dx, dy) = aim_delta_accum(target, center, 90, 50, &mut rx, &mut ry);
+            total_x += dx;
+            assert_eq!(dy, 0);
+        }
+        assert!(total_x > 0, "sub-pixel steps should accumulate into real movement");
+    }
+
+    #[test]
+    fn aim_delta_respects_smoothness_and_stickiness() {
+        let target = Vec2 { x: 1060.0, y: 540.0 };
+        let center = Vec2 { x: 960.0, y: 540.0 };
+        let (fast_dx, _) = aim_delta(target, center, 10, 50);
+        let (smooth_dx, _) = aim_delta(target, center, 90, 50);
+        assert!(fast_dx > smooth_dx);
+
+        let (low_stick, _) = aim_delta(target, center, 50, 10);
+        let (high_stick, _) = aim_delta(target, center, 50, 95);
+        assert!(high_stick > low_stick);
+    }
+
+    #[test]
+    fn predict_target_pos_leads_along_velocity() {
+        let pos = Vec3 { x: 10.0, y: 5.0, z: -20.0 };
+        let vel = Vec3 { x: 16.0, y: 0.0, z: 0.0 };
+        let pred = predict_target_pos(pos, vel, 45.0);
+        assert!(pred.x > pos.x);
+        assert!((pred.y - pos.y).abs() < 1e-6);
+        assert!((pred.z - pos.z).abs() < 1e-6);
     }
 }

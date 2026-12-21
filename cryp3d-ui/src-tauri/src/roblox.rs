@@ -2,6 +2,7 @@ use crate::math::{Mat3, Vec3, WorldObstacle};
 
 #[derive(Debug, Clone)]
 pub struct EntitySnapshot {
+    pub instance_addr: usize,
     pub name: String,
     pub team_color: i32,
     pub health: f32,
@@ -379,6 +380,7 @@ mod reader {
             }
 
             entities.push(EntitySnapshot {
+                instance_addr: inst,
                 name: mname,
                 team_color,
                 health,
