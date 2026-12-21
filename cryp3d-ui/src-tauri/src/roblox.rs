@@ -29,11 +29,13 @@ mod reader {
     use super::*;
     use crate::memory::{is_valid_user_ptr, ProcessHandle};
     use crate::offsets::RobloxOffsets;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
 
     const MAX_CHILDREN: usize = 4096;
+    const MAX_WORKSPACE_NODES: usize = 12_000;
     const MAX_PLAYERS: usize = 128;
-    const MAX_WORLD_PARTS: usize = 512;
+    const MAX_WORLD_PARTS: usize = 2048;
+    const MAX_TRAVERSE_DEPTH: u8 = 5;
     const MAX_COORD: f32 = 1_000_000.0;
 
     fn plausible_pos(p: Vec3) -> bool {
@@ -246,31 +248,48 @@ mod reader {
         }
         let player_count = player_map.len();
 
-        // Collect candidate Models inside Workspace (direct children + 1 level of Folder/Model containers).
-        let top_children = read_children(proc, offs, workspace);
-        let mut candidates = Vec::with_capacity(top_children.len());
-        for child in top_children {
-            candidates.push(child);
-            if let Some(cname) = read_class_name(proc, offs, child) {
-                if cname == "Folder" || (cname == "Model" && read_instance_name(proc, offs, child).map_or(true, |n| !player_map.contains_key(&n))) {
-                    candidates.extend(read_children(proc, offs, child));
-                }
-            }
+        // Traverse Workspace via BFS up to depth 5 so nested map Folders/Models are included for WallCheck.
+        let mut queue: VecDeque<(usize, u8)> = VecDeque::new();
+        for child in read_children(proc, offs, workspace) {
+            queue.push_back((child, 0));
         }
 
         let mut char_count = 0usize;
         let mut entities = Vec::new();
         let mut obstacles = Vec::new();
         let solo_mode = player_map.is_empty();
+        let mut visited_nodes = 0usize;
 
-        for inst in candidates.into_iter().take(MAX_CHILDREN) {
+        while let Some((inst, depth)) = queue.pop_front() {
+            visited_nodes += 1;
+            if visited_nodes > MAX_WORKSPACE_NODES {
+                break;
+            }
             let Some(inst_class) = read_class_name(proc, offs, inst) else {
                 continue;
             };
 
+            if inst_class == "Folder" {
+                if depth < MAX_TRAVERSE_DEPTH {
+                    for c in read_children(proc, offs, inst) {
+                        queue.push_back((c, depth + 1));
+                    }
+                }
+                continue;
+            }
+
             if collect_obstacles
                 && obstacles.len() < MAX_WORLD_PARTS
-                && matches!(inst_class.as_str(), "Part" | "MeshPart" | "BasePart")
+                && matches!(
+                    inst_class.as_str(),
+                    "Part"
+                        | "MeshPart"
+                        | "BasePart"
+                        | "UnionOperation"
+                        | "WedgePart"
+                        | "CornerWedgePart"
+                        | "TrussPart"
+                )
             {
                 if let Some(obs) = read_part_obstacle(proc, offs, inst) {
                     obstacles.push(obs);
@@ -281,18 +300,29 @@ mod reader {
             if inst_class != "Model" {
                 continue;
             }
+
             let Some(mname) = read_instance_name(proc, offs, inst) else {
                 continue;
             };
             if local_name.as_deref() == Some(mname.as_str()) {
                 continue;
             }
+
+            let is_player_char = player_map.contains_key(&mname);
+            if !solo_mode && !is_player_char {
+                // Non-player Model (e.g. map building/props): descend for WallCheck obstacles.
+                if collect_obstacles && depth < MAX_TRAVERSE_DEPTH {
+                    for c in read_children(proc, offs, inst) {
+                        queue.push_back((c, depth + 1));
+                    }
+                }
+                continue;
+            }
+
             let team_color = if solo_mode {
                 -1
-            } else if let Some(&tc) = player_map.get(&mname) {
-                tc
             } else {
-                continue;
+                *player_map.get(&mname).unwrap_or(&-1)
             };
             if !solo_mode {
                 char_count += 1;
@@ -303,8 +333,9 @@ mod reader {
             let mut has_humanoid = false;
             let mut head_pos = None;
             let mut root_pos = None;
+            let model_children = read_children(proc, offs, inst);
 
-            for part in read_children(proc, offs, inst) {
+            for &part in &model_children {
                 let Some(cname) = read_class_name(proc, offs, part) else {
                     continue;
                 };

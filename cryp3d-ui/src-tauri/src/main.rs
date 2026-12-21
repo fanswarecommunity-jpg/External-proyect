@@ -7,6 +7,7 @@ mod memory;
 mod offsets;
 mod overlay;
 mod roblox;
+mod sky;
 
 use engine::{EngineConfig, EngineState, EngineStatus};
 use serde::Deserialize;
@@ -412,6 +413,21 @@ fn get_windows_mode() -> String {
     }
 }
 
+#[tauri::command]
+fn apply_custom_sky_bytes(app: AppHandle, bytes: Vec<u8>) -> Result<String, String> {
+    sky::apply_sky_bytes(&app, &bytes)
+}
+
+#[tauri::command]
+async fn apply_custom_sky_id(app: AppHandle, asset_id: String) -> Result<String, String> {
+    sky::apply_sky_asset_id(&app, &asset_id).await
+}
+
+#[tauri::command]
+fn restore_custom_sky(app: AppHandle) -> Result<String, String> {
+    sky::restore_sky(&app)
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -443,7 +459,10 @@ fn main() {
             attach_roblox,
             detach_roblox,
             get_engine_status,
-            get_windows_mode
+            get_windows_mode,
+            apply_custom_sky_bytes,
+            apply_custom_sky_id,
+            restore_custom_sky
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;

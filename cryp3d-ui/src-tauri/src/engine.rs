@@ -192,7 +192,7 @@ impl EngineState {
 #[cfg(target_os = "windows")]
 mod win32_worker {
     use super::*;
-    use crate::math::{aim_delta, has_line_of_sight, world_to_screen, Vec2, Vec3};
+    use crate::math::{aim_delta, has_line_of_sight, world_to_screen, Vec2, Vec3, WorldObstacle};
     use crate::memory::ProcessHandle;
     use crate::overlay::{find_target_window, EspBox, OverlayFrame, OverlayWindow};
     use crate::roblox::read_frame_snapshot;
@@ -365,6 +365,9 @@ mod win32_worker {
         let mut was_lbutton = false;
         let mut prng_state: u32 = 0x9E37_79B9;
         let mut stretch_guard = DisplayStretchGuard::new();
+        let mut cached_obstacles: Vec<WorldObstacle> = Vec::new();
+        let mut last_obs_scan = Instant::now() - Duration::from_secs(10);
+        let mut last_place_id: u64 = 0;
 
         while running.load(Ordering::SeqCst) {
             if !proc.is_alive() {
@@ -398,9 +401,24 @@ mod win32_worker {
             let vw = (rect.right - rect.left) as f32;
             let vh = (rect.bottom - rect.top) as f32;
             let need_wallcheck = cfg.aim_wall || cfg.trig_wall;
+            let scan_obstacles_now = need_wallcheck
+                && (last_obs_scan.elapsed() >= Duration::from_millis(250) || cached_obstacles.is_empty());
 
-            match read_frame_snapshot(&proc, &offsets, need_wallcheck) {
+            match read_frame_snapshot(&proc, &offsets, scan_obstacles_now) {
                 Ok(snap) => {
+                    if scan_obstacles_now || snap.place_id != last_place_id {
+                        if scan_obstacles_now {
+                            cached_obstacles = snap.obstacles;
+                            last_obs_scan = Instant::now();
+                        } else {
+                            cached_obstacles.clear();
+                        }
+                        last_place_id = snap.place_id;
+                    }
+                    if !need_wallcheck && !cached_obstacles.is_empty() {
+                        cached_obstacles.clear();
+                    }
+
                     if let Ok(mut st) = status.write() {
                         st.place_id = snap.place_id;
                         st.entity_count = snap.entities.len();
@@ -413,14 +431,14 @@ mod win32_worker {
                             snap.player_count,
                             snap.char_count,
                             snap.entities.len(),
-                            snap.obstacles.len(),
+                            cached_obstacles.len(),
                             focused,
                             cfg.esp_on,
                             cfg.aim_on,
                             cfg.sil_on,
                             cfg.trig_on,
                             cfg.str_on,
-                            if cfg.sky_on { "gated" } else { "off" },
+                            cfg.sky_on,
                             overlay.is_some()
                         );
                     }
@@ -471,7 +489,7 @@ mod win32_worker {
                         let by = top_s.pos.y;
 
                         let aim_los = !cfg.aim_wall
-                            || has_line_of_sight(snap.cam_pos, head_w, &snap.obstacles);
+                            || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles);
                         if aim_los {
                             if let Some(head_s) = world_to_screen(head_w, snap.cam_pos, &snap.cam_rot, snap.fov_deg, vw, vh) {
                                 let dx = head_s.pos.x - center.x;
@@ -485,8 +503,8 @@ mod win32_worker {
 
                         if center.x >= bx && center.x <= bx + box_w && center.y >= by && center.y <= by + box_h {
                             let trig_los = !cfg.trig_wall
-                                || has_line_of_sight(snap.cam_pos, root_w, &snap.obstacles)
-                                || has_line_of_sight(snap.cam_pos, head_w, &snap.obstacles);
+                                || has_line_of_sight(snap.cam_pos, root_w, &cached_obstacles)
+                                || has_line_of_sight(snap.cam_pos, head_w, &cached_obstacles);
                             if trig_los {
                                 trigger_hit = true;
                             }

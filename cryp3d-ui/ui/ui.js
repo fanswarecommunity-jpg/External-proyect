@@ -152,13 +152,13 @@
   const world = col(
     card({ icon: "stretch", title: "Stretch Resolution", desc: "Applies stretched display mode while Roblox is focused", key: "str.on",
       body: `<div class="stretch-demo"><i id="str-demo"></i></div>` + slider("str.amt", "Stretch Amount") }),
-    card({ icon: "sky", title: "Custom Sky", desc: "Asset ID or local image", key: "sky.on",
-      body: `<div class="inline"><input class="input" id="sky-id" data-key="sky.id" inputmode="numeric" maxlength="19" placeholder="Asset ID (e.g. 1234567890)" aria-label="Asset ID"></div>
+    card({ icon: "sky", title: "Custom Sky", desc: "Modifies Roblox PlatformContent skybox textures (with backup)", key: "sky.on",
+      body: `<div class="inline"><input class="input" id="sky-id" data-key="sky.id" inputmode="numeric" maxlength="19" placeholder="Asset ID (e.g. 1234567890)" aria-label="Asset ID"><button type="button" class="btn primary" id="sky-apply">Apply</button></div>
         <label class="drop" id="drop" tabindex="0"><span class="thumb" id="up-thumb">${IC.upload}</span>
           <span class="nm" id="up-name">Upload image<small>PNG, JPG or WEBP · or drop a file</small></span>
           <button type="button" class="btn" id="up-clear" hidden>Clear</button>
           <input type="file" id="up-file" accept="image/png,image/jpeg,image/webp" hidden></label>
-        <div class="note" style="padding-top:8px">Preview only: Skybox* offsets are absent in Offsets.json and external handle is read-only.</div>` })
+        <div class="fb" id="sky-fb"></div>` })
   ) + col(
     `<article class="card grow"><header class="card-h"><span class="ico">${IC.sky}</span><div class="ttl"><span class="ttl-line">Sky Preview</span><small>Current and custom sky</small></div></header>
       ${skyPreview}
@@ -262,24 +262,52 @@
   };
   const say = (el, text, cls = "") => { el.textContent = text; el.className = `fb ${cls}`; };
 
-  // ---------- Custom sky upload ----------
+  // ---------- Custom sky upload & apply ----------
   const fileIn = $("#up-file"), drop = $("#drop");
-  function setSkyFile(f) {
+  let skyFileBytes = null;
+  async function applySkyToRoblox() {
+    if (!invoke) return;
+    const fb = $("#sky-fb");
+    try {
+      let msg = "";
+      if (!S["sky.on"]) {
+        msg = await invoke("restore_custom_sky");
+      } else if (skyFileBytes) {
+        msg = await invoke("apply_custom_sky_bytes", { bytes: skyFileBytes });
+      } else if (S["sky.id"].length > 0) {
+        msg = await invoke("apply_custom_sky_id", { assetId: S["sky.id"] });
+      } else {
+        return say(fb, "Upload an image or enter an Asset ID first.", "err");
+      }
+      say(fb, msg, "ok");
+    } catch (err) {
+      say(fb, String(err), "err");
+    }
+  }
+  async function setSkyFile(f) {
     if (!f || !/^image\/(png|jpe?g|webp)$/.test(f.type)) return;
     if (skyURL) URL.revokeObjectURL(skyURL);
     skyURL = URL.createObjectURL(f); skyFile = f.name;
+    skyFileBytes = Array.from(new Uint8Array(await f.arrayBuffer()));
     $("#sky-img").style.backgroundImage = `url("${skyURL}")`;
     $("#up-thumb").style.backgroundImage = `url("${skyURL}")`; $("#up-thumb").innerHTML = "";
     $("#up-name").innerHTML = `${f.name.replace(/</g, "&lt;")}<small>${(f.size / 1024).toFixed(0)} KB</small>`;
     $("#up-clear").hidden = false; set("sky.view", "custom");
+    if (S["sky.on"]) applySkyToRoblox();
   }
   function clearSky(e) {
     e.preventDefault(); e.stopPropagation();
     if (skyURL) URL.revokeObjectURL(skyURL);
-    skyURL = ""; skyFile = ""; fileIn.value = "";
+    skyURL = ""; skyFile = ""; skyFileBytes = null; fileIn.value = "";
     $("#sky-img").style.backgroundImage = ""; $("#up-thumb").style.backgroundImage = ""; $("#up-thumb").innerHTML = IC.upload;
     $("#up-name").innerHTML = "Upload image<small>PNG, JPG or WEBP · or drop a file</small>"; $("#up-clear").hidden = true; sync();
+    if (invoke) invoke("restore_custom_sky").then((m) => say($("#sky-fb"), m, "ok")).catch(() => {});
   }
+  $("#sky-apply").addEventListener("click", () => { if (!S["sky.on"]) set("sky.on", true); applySkyToRoblox(); });
+  document.addEventListener("click", (e) => {
+    const swBtn = e.target.closest('.sw[data-key="sky.on"]');
+    if (swBtn) setTimeout(() => applySkyToRoblox(), 20);
+  });
   fileIn.addEventListener("change", () => setSkyFile(fileIn.files[0]));
   $("#up-clear").addEventListener("click", clearSky);
   drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); } });
