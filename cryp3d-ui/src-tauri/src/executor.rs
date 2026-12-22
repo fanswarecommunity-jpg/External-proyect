@@ -107,8 +107,9 @@ mod win32_pipe {
             .write(true)
             .custom_flags(0)
             .open(PIPE_NAME)
-            .map_err(|_| {
-                "Internal executor pipe not connected. Click Inject while RobloxPlayerBeta.exe is running.".to_string()
+            .map_err(|e| {
+                let code = e.raw_os_error().unwrap_or(0);
+                format!("Pipe open failed (Win32 error {code}: {e}).")
             })?;
 
         let mut line = serde_json::to_string(payload).map_err(|e| e.to_string())?;
@@ -233,22 +234,34 @@ mod win32_pipe {
         ))
     }
 
-    fn poll_pipe_connected(attempts: usize, delay_ms: u64) -> Option<String> {
+    fn poll_pipe_connected(attempts: usize, delay_ms: u64) -> Result<String, String> {
         let ping = serde_json::json!({ "op": "ping" });
+        let mut last_err = String::from("No response from named pipe.");
         for _ in 0..attempts {
-            if let Ok(v) = send_pipe_command(&ping) {
-                if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                    return Some(
-                        v.get("message")
+            match send_pipe_command(&ping) {
+                Ok(v) => {
+                    if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        return Ok(v
+                            .get("message")
                             .and_then(|x| x.as_str())
                             .unwrap_or("Injected and connected.")
-                            .to_string(),
-                    );
+                            .to_string());
+                    }
+                    last_err = v
+                        .get("message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("Executor ping returned ok=false")
+                        .to_string();
+                }
+                Err(e) => {
+                    last_err = e;
                 }
             }
-            thread::sleep(Duration::from_millis(delay_ms));
+            if delay_ms > 0 {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
         }
-        None
+        Err(last_err)
     }
 
     fn try_create_remote_thread(
@@ -337,7 +350,7 @@ mod win32_pipe {
             .ok_or_else(|| format!("{TARGET_EXE} is not running. Launch Roblox first."))?;
 
         // If the pipe is already responding, no injection is needed.
-        if let Some(msg) = poll_pipe_connected(1, 0) {
+        if let Ok(msg) = poll_pipe_connected(1, 0) {
             return Ok(ExecutorInjectResult {
                 ok: true,
                 pid,
@@ -439,8 +452,8 @@ mod win32_pipe {
 
             if !loaded {
                 match try_queue_user_apc(pid, load_lib_ptr, remote_mem) {
-                    Ok(queued) => {
-                        if let Some(msg) = poll_pipe_connected(20, 100) {
+                    Ok(queued) => match poll_pipe_connected(30, 100) {
+                        Ok(msg) => {
                             return Ok(ExecutorInjectResult {
                                 ok: true,
                                 pid,
@@ -449,11 +462,13 @@ mod win32_pipe {
                                 message: format!("{msg} (via QueueUserAPC on {queued} threads)"),
                             });
                         }
-                        return Err(format!(
-                            "Injection failed. CreateRemoteThread: {}. QueueUserAPC: queued {queued} threads, but pipe did not connect (Hyperion blocks LoadLibraryW or no alertable thread ran).",
-                            crt_err.unwrap_or_else(|| "skipped".into())
-                        ));
-                    }
+                        Err(pipe_err) => {
+                            return Err(format!(
+                                "Injection failed. CreateRemoteThread: {}. QueueUserAPC: queued {queued} threads, but pipe did not connect ({pipe_err}).",
+                                crt_err.unwrap_or_else(|| "skipped".into())
+                            ));
+                        }
+                    },
                     Err(apc_err) => {
                         return Err(format!(
                             "Injection failed. CreateRemoteThread: {}. QueueUserAPC: {apc_err}.",
@@ -465,23 +480,24 @@ mod win32_pipe {
         }
 
         // Poll briefly for the DLL's pipe server thread to bind \\.\pipe\Cryp3dExecutor.
-        if let Some(msg) = poll_pipe_connected(20, 100) {
-            return Ok(ExecutorInjectResult {
+        match poll_pipe_connected(30, 100) {
+            Ok(msg) => Ok(ExecutorInjectResult {
                 ok: true,
                 pid,
                 dll_path: clean_str,
                 connected: true,
                 message: msg,
-            });
+            }),
+            Err(pipe_err) => Ok(ExecutorInjectResult {
+                ok: false,
+                pid,
+                dll_path: clean_str,
+                connected: false,
+                message: format!(
+                    "DLL loaded into RobloxPlayerBeta.exe, but named pipe did not respond within 3s ({pipe_err})."
+                ),
+            }),
         }
-
-        Ok(ExecutorInjectResult {
-            ok: false,
-            pid,
-            dll_path: clean_str,
-            connected: false,
-            message: "DLL loaded into RobloxPlayerBeta.exe, but named pipe did not respond within 2s.".into(),
-        })
     }
 
     pub fn get_status() -> ExecutorStatus {

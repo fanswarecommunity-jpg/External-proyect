@@ -38,7 +38,7 @@ bool is_valid_ptr(uintptr_t addr) {
     if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) {
         return false;
     }
-    if (mbi.State != MEM_COMMIT) {
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
         return false;
     }
     const DWORD prot = mbi.Protect & 0xFF;
@@ -53,7 +53,7 @@ bool is_executable_ptr(uintptr_t addr) {
     if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) {
         return false;
     }
-    if (mbi.State != MEM_COMMIT) {
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) {
         return false;
     }
     const DWORD prot = mbi.Protect & 0xFF;
@@ -392,16 +392,27 @@ DWORD WINAPI pipe_loop(LPVOID /*param*/) {
         return 1;
     }
 
+    SECURITY_DESCRIPTOR sd{};
+    SECURITY_ATTRIBUTES sa{};
+    SECURITY_ATTRIBUTES* psa = nullptr;
+    if (InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) &&
+        SetSecurityDescriptorDacl(&sd, TRUE, nullptr, FALSE)) {
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = &sd;
+        sa.bInheritHandle = FALSE;
+        psa = &sa;
+    }
+
     while (g_running.load(std::memory_order_acquire)) {
         HANDLE pipe = CreateNamedPipeA(
             kPipeName,
             PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            1,
+            PIPE_UNLIMITED_INSTANCES,
             65536,
             65536,
             0,
-            nullptr
+            psa
         );
         if (pipe == INVALID_HANDLE_VALUE) {
             if (WaitForSingleObject(g_stop_event, 250) == WAIT_OBJECT_0) {

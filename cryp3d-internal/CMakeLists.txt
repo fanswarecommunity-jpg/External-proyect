@@ -18,6 +18,7 @@ target_include_directories(cryp3d_internal PRIVATE
 )
 
 target_link_libraries(cryp3d_internal PRIVATE
+    advapi32
     winhttp
     bcrypt
 )
