@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 project(cryp3d_internal LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -9,10 +10,6 @@ add_library(cryp3d_internal SHARED
     src/dllmain.cpp
     src/executor.cpp
     src/env.cpp
-)
-
-set_property(TARGET cryp3d_internal PROPERTY
-    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
 
 target_include_directories(cryp3d_internal PRIVATE
