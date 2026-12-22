@@ -74,6 +74,17 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Host "Created release tag $tag"
 
+      - name: Build cryp3d_internal.dll and stage into Tauri resources
+        shell: pwsh
+        run: |
+          cmake -S cryp3d-internal -B cryp3d-internal/build -A x64
+          cmake --build cryp3d-internal/build --config Release
+          New-Item -ItemType Directory -Force -Path "cryp3d-ui/src-tauri/resources" | Out-Null
+          Copy-Item "cryp3d-internal/build/Release/cryp3d_internal.dll" "cryp3d-ui/src-tauri/resources/cryp3d_internal.dll" -Force
+          if (-not (Test-Path "cryp3d-ui/src-tauri/resources/cryp3d_internal.dll")) {
+            throw "cryp3d_internal.dll was not produced"
+          }
+
       - name: Build Tauri app and publish GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
