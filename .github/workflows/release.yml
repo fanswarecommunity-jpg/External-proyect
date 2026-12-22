@@ -78,7 +78,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          cmake -S cryp3d-internal -B cryp3d-internal/build -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+          cmake -S cryp3d-internal -B cryp3d-internal/build -A x64 "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" -Wno-deprecated
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
           cmake --build cryp3d-internal/build --config Release
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }

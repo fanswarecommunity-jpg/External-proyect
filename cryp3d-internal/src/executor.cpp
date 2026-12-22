@@ -317,7 +317,7 @@ std::string handle_command(const std::string& line) {
         std::snprintf(
             buf,
             sizeof(buf),
-            R"({"ok":true,"version":"%s","hash":"%s","pid":%lu,"message":"Connected (DM=0x%llX, SC=0x%llX)"})",
+            R"json({"ok":true,"version":"%s","hash":"%s","pid":%lu,"message":"Connected (DM=0x%llX, SC=0x%llX)"})json",
             Offsets::LiveChannel,
             Offsets::LiveHash,
             static_cast<unsigned long>(GetCurrentProcessId()),
