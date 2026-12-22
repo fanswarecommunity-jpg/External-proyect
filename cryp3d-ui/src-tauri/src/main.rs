@@ -430,6 +430,15 @@ fn restore_custom_sky(app: AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn inject_executor(
+    app: AppHandle,
+    dll_path: Option<String>,
+) -> Result<executor::ExecutorInjectResult, String> {
+    let res_dir = app.path().resource_dir().ok();
+    executor::inject(dll_path, res_dir)
+}
+
+#[tauri::command]
 fn get_executor_status() -> executor::ExecutorStatus {
     executor::get_status()
 }
@@ -483,6 +492,7 @@ fn main() {
             apply_custom_sky_bytes,
             apply_custom_sky_id,
             restore_custom_sky,
+            inject_executor,
             get_executor_status,
             execute_luau,
             set_executor_config

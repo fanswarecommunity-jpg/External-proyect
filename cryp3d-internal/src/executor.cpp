@@ -5,10 +5,10 @@
 #include <atomic>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef CRYP3D_HAS_LUAU_COMPILER
@@ -24,7 +24,8 @@ constexpr uintptr_t kMinUserPtr = 0x10000;
 constexpr uintptr_t kMaxUserPtr = 0x7FFFFFFFFFFF;
 
 std::atomic<bool> g_running{false};
-std::thread g_worker;
+HANDLE g_worker_thread = nullptr;
+HANDLE g_stop_event = nullptr;
 std::mutex g_cfg_mutex;
 ExecutorConfig g_cfg{};
 
@@ -41,6 +42,22 @@ bool is_valid_ptr(uintptr_t addr) {
     }
     const DWORD prot = mbi.Protect & 0xFF;
     return prot != PAGE_NOACCESS && prot != PAGE_EXECUTE;
+}
+
+bool is_executable_ptr(uintptr_t addr) {
+    if (addr < kMinUserPtr || addr > kMaxUserPtr) {
+        return false;
+    }
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) {
+        return false;
+    }
+    if (mbi.State != MEM_COMMIT) {
+        return false;
+    }
+    const DWORD prot = mbi.Protect & 0xFF;
+    return prot == PAGE_EXECUTE || prot == PAGE_EXECUTE_READ ||
+           prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY;
 }
 
 template <typename T>
@@ -76,15 +93,14 @@ uintptr_t resolve_script_context(uintptr_t dm) {
 }
 
 // Function prototypes matching Offsets::RobloxThread / Offsets::Luau / Offsets::Task (x64 MSVC).
-// Note: luaVM_load / luau_load / Task::spawn calling conventions & exact struct layouts
-// should be verified against the target build (0.751.0.7511602) before live execution.
+// Note: luaVM_load / Task::spawn calling conventions & bytecode encoding
+// must match the target build (0.751.0.7511602).
 using FnGetLuaStateForInstance = uintptr_t(__fastcall*)(uintptr_t script_context, uint64_t* identity_out, uintptr_t script_inst);
 using FnLuaVmLoad = int(__fastcall*)(uintptr_t L, const std::string* chunk_name, const char* bytecode, size_t len, int env);
 using FnTaskSpawn = int(__fastcall*)(uintptr_t L);
-using FnRbxSpawn = int(__fastcall*)(uintptr_t L);
 
 uintptr_t resolve_lua_state(uintptr_t sc, uint64_t identity) {
-    if (!is_valid_ptr(sc)) {
+    if (!is_valid_ptr(sc) || !is_executable_ptr(Offsets::RobloxThread::GetLuaStateForInstance)) {
         return 0;
     }
     auto get_state = reinterpret_cast<FnGetLuaStateForInstance>(Offsets::RobloxThread::GetLuaStateForInstance);
@@ -93,65 +109,202 @@ uintptr_t resolve_lua_state(uintptr_t sc, uint64_t identity) {
     if (!is_valid_ptr(L)) {
         return 0;
     }
-    // Elevate thread identity if IdentityPtr is valid.
-    uintptr_t id_ptr = 0;
-    if (safe_read(Offsets::RobloxThread::IdentityPtr, id_ptr) && is_valid_ptr(id_ptr)) {
-        // Identity storage is build-specific; keep guarded.
-    }
     return L;
 }
 
 std::string json_escape(const std::string& s) {
     std::string out;
     out.reserve(s.size() + 16);
-    for (char c : s) {
+    for (unsigned char c : s) {
         switch (c) {
         case '"': out += "\\\""; break;
         case '\\': out += "\\\\"; break;
+        case '\b': out += "\\b"; break;
+        case '\f': out += "\\f"; break;
         case '\n': out += "\\n"; break;
         case '\r': out += "\\r"; break;
         case '\t': out += "\\t"; break;
-        default: out += c; break;
+        default:
+            if (c < 0x20) {
+                char buf[7];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                out += buf;
+            } else {
+                out += static_cast<char>(c);
+            }
+            break;
         }
     }
     return out;
 }
 
-std::string extract_json_string(const std::string& json, const char* key) {
-    std::string needle = std::string("\"") + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return {};
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return {};
-    pos = json.find('"', pos + 1);
-    if (pos == std::string::npos) return {};
-    std::string val;
-    for (size_t i = pos + 1; i < json.size(); ++i) {
-        char c = json[i];
-        if (c == '\\' && i + 1 < json.size()) {
-            char next = json[++i];
-            if (next == 'n') val += '\n';
-            else if (next == 'r') val += '\r';
-            else if (next == 't') val += '\t';
-            else val += next;
-        } else if (c == '"') {
-            break;
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp <= 0x7F) {
+        out += static_cast<char>(cp);
+    } else if (cp <= 0x7FF) {
+        out += static_cast<char>(0xC0 | ((cp >> 6) & 0x1F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        out += static_cast<char>(0xE0 | ((cp >> 12) & 0x0F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | ((cp >> 18) & 0x07));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+}
+
+bool parse_json_string_at(const std::string& json, size_t& pos, std::string& out) {
+    if (pos >= json.size() || json[pos] != '"') {
+        return false;
+    }
+    ++pos;
+    out.clear();
+    while (pos < json.size()) {
+        char c = json[pos++];
+        if (c == '"') {
+            return true;
+        }
+        if (c == '\\' && pos < json.size()) {
+            char next = json[pos++];
+            switch (next) {
+            case '"': out += '"'; break;
+            case '\\': out += '\\'; break;
+            case '/': out += '/'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u':
+                if (pos + 4 <= json.size()) {
+                    char hex[5]{json[pos], json[pos + 1], json[pos + 2], json[pos + 3], '\0'};
+                    char* endp = nullptr;
+                    unsigned long cp = std::strtoul(hex, &endp, 16);
+                    if (endp == hex + 4) {
+                        append_utf8(out, static_cast<uint32_t>(cp));
+                        pos += 4;
+                    }
+                }
+                break;
+            default:
+                out += next;
+                break;
+            }
         } else {
-            val += c;
+            out += c;
         }
     }
-    return val;
+    return false;
+}
+
+void skip_ws(const std::string& s, size_t& pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
+        ++pos;
+    }
+}
+
+// Finds the value start position for a top-level key in a flat JSON object.
+bool find_json_value(const std::string& json, const char* target_key, size_t& val_pos) {
+    size_t pos = 0;
+    skip_ws(json, pos);
+    if (pos >= json.size() || json[pos] != '{') {
+        return false;
+    }
+    ++pos;
+
+    while (pos < json.size()) {
+        skip_ws(json, pos);
+        if (pos >= json.size() || json[pos] == '}') {
+            return false;
+        }
+        if (json[pos] == ',') {
+            ++pos;
+            continue;
+        }
+        std::string key;
+        if (!parse_json_string_at(json, pos, key)) {
+            return false;
+        }
+        skip_ws(json, pos);
+        if (pos >= json.size() || json[pos] != ':') {
+            return false;
+        }
+        ++pos;
+        skip_ws(json, pos);
+        if (key == target_key) {
+            val_pos = pos;
+            return true;
+        }
+        // Skip this value cleanly so string contents cannot match later keys.
+        if (pos >= json.size()) {
+            return false;
+        }
+        if (json[pos] == '"') {
+            std::string dummy;
+            if (!parse_json_string_at(json, pos, dummy)) {
+                return false;
+            }
+        } else if (json[pos] == '{' || json[pos] == '[') {
+            int depth = 0;
+            bool in_str = false;
+            while (pos < json.size()) {
+                char c = json[pos++];
+                if (in_str) {
+                    if (c == '\\' && pos < json.size()) ++pos;
+                    else if (c == '"') in_str = false;
+                } else {
+                    if (c == '"') in_str = true;
+                    else if (c == '{' || c == '[') ++depth;
+                    else if (c == '}' || c == ']') {
+                        if (--depth <= 0) break;
+                    }
+                }
+            }
+        } else {
+            while (pos < json.size() && json[pos] != ',' && json[pos] != '}') {
+                ++pos;
+            }
+        }
+    }
+    return false;
+}
+
+std::string extract_json_string(const std::string& json, const char* key) {
+    size_t pos = 0;
+    if (!find_json_value(json, key, pos)) {
+        return {};
+    }
+    std::string out;
+    if (!parse_json_string_at(json, pos, out)) {
+        return {};
+    }
+    return out;
 }
 
 int extract_json_int(const std::string& json, const char* key, int fallback) {
-    std::string needle = std::string("\"") + key + "\"";
-    auto pos = json.find(needle);
-    if (pos == std::string::npos) return fallback;
-    pos = json.find(':', pos + needle.size());
-    if (pos == std::string::npos) return fallback;
-    ++pos;
-    while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
-    return std::atoi(json.c_str() + pos);
+    size_t pos = 0;
+    if (!find_json_value(json, key, pos)) {
+        return fallback;
+    }
+    char* endp = nullptr;
+    long v = std::strtol(json.c_str() + pos, &endp, 10);
+    if (endp == json.c_str() + pos) {
+        return fallback;
+    }
+    return static_cast<int>(v);
+}
+
+bool extract_json_bool(const std::string& json, const char* key, bool fallback) {
+    size_t pos = 0;
+    if (!find_json_value(json, key, pos)) {
+        return fallback;
+    }
+    if (json.compare(pos, 4, "true") == 0) return true;
+    if (json.compare(pos, 5, "false") == 0) return false;
+    return fallback;
 }
 
 std::string handle_command(const std::string& line) {
@@ -163,9 +316,10 @@ std::string handle_command(const std::string& line) {
         std::snprintf(
             buf,
             sizeof(buf),
-            R"({"ok":true,"version":"%s","hash":"%s","message":"Connected (DM=0x%llX, SC=0x%llX)"})",
+            R"({"ok":true,"version":"%s","hash":"%s","pid":%lu,"message":"Connected (DM=0x%llX, SC=0x%llX)"})",
             Offsets::LiveChannel,
             Offsets::LiveHash,
+            static_cast<unsigned long>(GetCurrentProcessId()),
             static_cast<unsigned long long>(dm),
             static_cast<unsigned long long>(sc)
         );
@@ -175,14 +329,19 @@ std::string handle_command(const std::string& line) {
     if (op == "config") {
         std::lock_guard<std::mutex> lock(g_cfg_mutex);
         g_cfg.identity = static_cast<uint8_t>(extract_json_int(line, "identity", g_cfg.identity));
-        g_cfg.auto_exec = line.find("\"auto_exec\":true") != std::string::npos;
+        g_cfg.auto_exec = extract_json_bool(line, "auto_exec", g_cfg.auto_exec);
         return R"({"ok":true,"message":"Config updated."})" "\n";
     }
 
     if (op == "exec") {
         const std::string code = extract_json_string(line, "code");
         const std::string chunk = extract_json_string(line, "chunk");
-        const int identity = extract_json_int(line, "identity", 8);
+        int default_identity = 8;
+        {
+            std::lock_guard<std::mutex> lock(g_cfg_mutex);
+            default_identity = g_cfg.identity;
+        }
+        const int identity = extract_json_int(line, "identity", default_identity);
 
         if (code.empty()) {
             return R"({"ok":false,"message":"Empty script."})" "\n";
@@ -195,6 +354,9 @@ std::string handle_command(const std::string& line) {
         }
 
 #ifdef CRYP3D_HAS_LUAU_COMPILER
+        if (!is_executable_ptr(Offsets::Luau::luaVM_load) || !is_executable_ptr(Offsets::Task::spawn)) {
+            return R"({"ok":false,"message":"luaVM_load or Task::spawn address is invalid for this process."})" "\n";
+        }
         const std::string bytecode = Luau::compile(code);
         if (bytecode.empty()) {
             return R"({"ok":false,"message":"Luau::compile returned empty bytecode."})" "\n";
@@ -221,11 +383,16 @@ std::string handle_command(const std::string& line) {
     return R"({"ok":false,"message":"Unknown executor command."})" "\n";
 }
 
-void pipe_loop() {
+DWORD WINAPI pipe_loop(LPVOID /*param*/) {
+    HANDLE io_event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    if (!io_event) {
+        return 1;
+    }
+
     while (g_running.load(std::memory_order_acquire)) {
         HANDLE pipe = CreateNamedPipeA(
             kPipeName,
-            PIPE_ACCESS_DUPLEX,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             1,
             65536,
@@ -234,24 +401,76 @@ void pipe_loop() {
             nullptr
         );
         if (pipe == INVALID_HANDLE_VALUE) {
-            Sleep(250);
+            if (WaitForSingleObject(g_stop_event, 250) == WAIT_OBJECT_0) {
+                break;
+            }
             continue;
         }
 
-        const BOOL connected = ConnectNamedPipe(pipe, nullptr) ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
+        OVERLAPPED ov{};
+        ov.hEvent = io_event;
+        ResetEvent(io_event);
+
+        bool connected = false;
+        if (ConnectNamedPipe(pipe, &ov)) {
+            connected = true;
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_PIPE_CONNECTED) {
+                connected = true;
+            } else if (err == ERROR_IO_PENDING) {
+                HANDLE waits[2] = { g_stop_event, io_event };
+                DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                if (w == WAIT_OBJECT_0 + 1) {
+                    DWORD dummy = 0;
+                    connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE) != FALSE;
+                } else {
+                    CancelIoEx(pipe, &ov);
+                }
+            }
+        }
+
         if (connected && g_running.load(std::memory_order_acquire)) {
             std::string acc;
             char buf[4096];
-            DWORD read_bytes = 0;
-            while (ReadFile(pipe, buf, sizeof(buf), &read_bytes, nullptr) && read_bytes > 0) {
+            while (g_running.load(std::memory_order_acquire)) {
+                OVERLAPPED rov{};
+                rov.hEvent = io_event;
+                ResetEvent(io_event);
+                DWORD read_bytes = 0;
+                BOOL ok = ReadFile(pipe, buf, sizeof(buf), &read_bytes, &rov);
+                if (!ok) {
+                    DWORD err = GetLastError();
+                    if (err == ERROR_IO_PENDING) {
+                        HANDLE waits[2] = { g_stop_event, io_event };
+                        DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                        if (w != WAIT_OBJECT_0 + 1 || !GetOverlappedResult(pipe, &rov, &read_bytes, FALSE)) {
+                            CancelIoEx(pipe, &rov);
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if (read_bytes == 0) {
+                    break;
+                }
                 acc.append(buf, read_bytes);
-                auto nl = acc.find('\n');
-                if (nl != std::string::npos) {
+                size_t nl = std::string::npos;
+                while ((nl = acc.find('\n')) != std::string::npos) {
                     const std::string line = acc.substr(0, nl);
                     acc.erase(0, nl + 1);
                     const std::string resp = handle_command(line);
+
+                    OVERLAPPED wov{};
+                    wov.hEvent = io_event;
+                    ResetEvent(io_event);
                     DWORD written = 0;
-                    WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, nullptr);
+                    if (!WriteFile(pipe, resp.data(), static_cast<DWORD>(resp.size()), &written, &wov)) {
+                        if (GetLastError() == ERROR_IO_PENDING) {
+                            GetOverlappedResult(pipe, &wov, &written, TRUE);
+                        }
+                    }
                     FlushFileBuffers(pipe);
                 }
             }
@@ -259,6 +478,9 @@ void pipe_loop() {
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
     }
+
+    CloseHandle(io_event);
+    return 0;
 }
 
 } // namespace
@@ -267,15 +489,32 @@ void start_pipe_server() {
     if (g_running.exchange(true, std::memory_order_acq_rel)) {
         return;
     }
-    g_worker = std::thread(pipe_loop);
+    g_stop_event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    g_worker_thread = CreateThread(nullptr, 0, pipe_loop, nullptr, 0, nullptr);
+    if (!g_worker_thread) {
+        g_running.store(false, std::memory_order_release);
+        if (g_stop_event) {
+            CloseHandle(g_stop_event);
+            g_stop_event = nullptr;
+        }
+    }
 }
 
 void stop_pipe_server() {
     if (!g_running.exchange(false, std::memory_order_acq_rel)) {
         return;
     }
-    if (g_worker.joinable()) {
-        g_worker.detach();
+    if (g_stop_event) {
+        SetEvent(g_stop_event);
+    }
+    if (g_worker_thread) {
+        WaitForSingleObject(g_worker_thread, 1500);
+        CloseHandle(g_worker_thread);
+        g_worker_thread = nullptr;
+    }
+    if (g_stop_event) {
+        CloseHandle(g_stop_event);
+        g_stop_event = nullptr;
     }
 }
 

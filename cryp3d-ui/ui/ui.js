@@ -218,11 +218,11 @@
       <article class="card grow">
         <header class="card-h"><span class="ico">${IC.cfg}</span><div class="ttl"><span class="ttl-line">Configs &amp; Console</span><small>Offsets 0.751.0.7511602 (version-c1f9d027352b4852)</small></div></header>
         <div class="card-b fill">
-          ${row("Internal Bridge", `<div style="display:flex;align-items:center;gap:6px"><span class="badge" id="exec-conn">Offline</span><button type="button" class="btn" id="exec-ping" style="height:24px;padding:0 9px">Check</button></div>`, "Named pipe \\\\.\\pipe\\Cryp3dExecutor")}
+          ${row("Internal Bridge", `<div style="display:flex;align-items:center;gap:6px"><span class="badge" id="exec-conn">Offline</span><button type="button" class="btn primary" id="exec-inject" style="height:24px;padding:0 10px">Inject</button><button type="button" class="btn" id="exec-ping" style="height:24px;padding:0 9px">Check</button></div>`, "Named pipe \\\\.\\pipe\\Cryp3dExecutor")}
           ${seg("exec.identity", "Thread Identity", [["2", "2"], ["3", "3"], ["6", "6"], ["8", "8"]])}
           ${toggleRow("exec.autoExec", "Auto-Execute", "Run active script when bridge connects")}
           <div class="lbl-sm">Console Output</div>
-          <div class="exec-out" id="exec-out">Executor ready. Toggle Check to probe internal DLL bridge.</div>
+          <div class="exec-out" id="exec-out">Executor ready. Click Inject to load cryp3d_internal.dll into Roblox.</div>
         </div>
       </article>
     </div>
@@ -579,6 +579,43 @@
       }
     });
   }
+  async function syncExecConfig() {
+    if (!invoke) return;
+    try {
+      await invoke("set_executor_config", {
+        identity: Number(S["exec.identity"] || 8),
+        autoExec: Boolean(S["exec.autoExec"]),
+      });
+    } catch {
+      // Pipe may be offline; config will be sent when connected.
+    }
+  }
+  async function injectExecBridge() {
+    const btn = $("#exec-inject"), connEl = $("#exec-conn");
+    if (!btn || !connEl) return;
+    if (!invoke) return logExec("Tauri IPC unavailable in browser preview.", "err");
+    btn.disabled = true;
+    const prev = btn.textContent;
+    btn.textContent = "Injecting…";
+    try {
+      const res = await invoke("inject_executor", { dllPath: null });
+      connEl.textContent = res.connected ? "Connected" : "Offline";
+      connEl.classList.toggle("on", Boolean(res.connected));
+      logExec(res.message, res.ok && res.connected ? "ok" : "err");
+      if (res.connected) {
+        await syncExecConfig();
+        if (S["exec.autoExec"] && execCodeEl && execCodeEl.value.trim()) {
+          await runExecScript();
+        }
+      }
+    } catch (err) {
+      connEl.textContent = "Offline"; connEl.classList.remove("on");
+      logExec(String(err), "err");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
   async function checkExecBridge() {
     const connEl = $("#exec-conn");
     if (!invoke || !connEl) return;
@@ -587,8 +624,11 @@
       connEl.textContent = st.connected ? "Connected" : "Offline";
       connEl.classList.toggle("on", st.connected);
       logExec(st.message, st.connected ? "ok" : "err");
-      if (st.connected && S["exec.autoExec"] && execCodeEl && execCodeEl.value.trim()) {
-        await runExecScript();
+      if (st.connected) {
+        await syncExecConfig();
+        if (S["exec.autoExec"] && execCodeEl && execCodeEl.value.trim()) {
+          await runExecScript();
+        }
       }
     } catch (err) {
       connEl.textContent = "Offline"; connEl.classList.remove("on");
@@ -611,8 +651,14 @@
       logExec(String(err), "err");
     }
   }
+  $("#exec-inject")?.addEventListener("click", injectExecBridge);
   $("#exec-run")?.addEventListener("click", runExecScript);
   $("#exec-ping")?.addEventListener("click", checkExecBridge);
+  document.addEventListener("click", (e) => {
+    if (e.target.closest('.seg[data-key="exec.identity"] button, .sw[data-key="exec.autoExec"]')) {
+      setTimeout(syncExecConfig, 0);
+    }
+  });
   $("#exec-clear")?.addEventListener("click", () => {
     if (!execCodeEl) return;
     execCodeEl.value = ""; execTabs[execActive].code = ""; saveExecTabs(); updateExecLines();
