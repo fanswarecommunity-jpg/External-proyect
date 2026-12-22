@@ -44,7 +44,9 @@ mod win32_pipe {
         Thread32First, Thread32Next, MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE,
         TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::Win32::System::LibraryLoader::{
+        FreeLibrary, GetModuleHandleW, GetProcAddress, LoadLibraryExW, DONT_RESOLVE_DLL_REFERENCES,
+    };
     use windows_sys::Win32::System::Memory::{
         VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
     };
@@ -158,11 +160,11 @@ mod win32_pipe {
         }
     }
 
-    fn is_module_loaded(pid: u32, module_name: &str) -> bool {
+    fn find_module_base(pid: u32, module_name: &str) -> Option<usize> {
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
             if snap == INVALID_HANDLE_VALUE {
-                return false;
+                return None;
             }
             let _guard = OwnedHandle(snap);
             let mut entry: MODULEENTRY32W = zeroed();
@@ -176,15 +178,66 @@ mod win32_pipe {
                         .unwrap_or(entry.szModule.len());
                     let name = String::from_utf16_lossy(&entry.szModule[..end]);
                     if name.eq_ignore_ascii_case(module_name) {
-                        return true;
+                        return Some(entry.modBaseAddr as usize);
                     }
                     if Module32NextW(snap, &mut entry) == 0 {
                         break;
                     }
                 }
             }
-            false
+            None
         }
+    }
+
+    fn resolve_export_rva(dll_path: &str, export_name: &[u8]) -> Option<usize> {
+        let wide: Vec<u16> = dll_path.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            let hmod = LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), DONT_RESOLVE_DLL_REFERENCES);
+            if hmod.is_null() {
+                return None;
+            }
+            let proc = GetProcAddress(hmod, export_name.as_ptr());
+            let rva = proc.map(|p| (p as usize).saturating_sub(hmod as usize));
+            FreeLibrary(hmod);
+            rva
+        }
+    }
+
+    fn try_ensure_pipe_server(pid: u32, remote_base: usize, dll_path: &str) -> Result<(), String> {
+        let rva = resolve_export_rva(dll_path, b"Cryp3dEnsureServer\0")
+            .ok_or_else(|| "Cryp3dEnsureServer export not found in DLL".to_string())?;
+        let remote_fn = (remote_base + rva) as *const c_void;
+        let proc_handle = unsafe {
+            OpenProcess(
+                PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if proc_handle.is_null() || proc_handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            return Err(format!("OpenProcess for Cryp3dEnsureServer failed (Win32 error {err})"));
+        }
+        let _guard = OwnedHandle(proc_handle);
+        let start_routine: LPTHREAD_START_ROUTINE = Some(unsafe { transmute(remote_fn) });
+        let th = unsafe {
+            CreateRemoteThread(
+                proc_handle,
+                std::ptr::null(),
+                0,
+                start_routine,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if th.is_null() {
+            let err = unsafe { GetLastError() };
+            return Err(format!("CreateRemoteThread(Cryp3dEnsureServer) failed (Win32 error {err})"));
+        }
+        let _tguard = OwnedHandle(th);
+        unsafe { WaitForSingleObject(th, 5_000) };
+        Ok(())
     }
 
     fn resolve_dll_path(custom: Option<String>, resource_dir: Option<PathBuf>) -> Result<PathBuf, String> {
@@ -365,7 +418,8 @@ mod win32_pipe {
         let raw_str = resolved.to_string_lossy().to_string();
         let clean_str = raw_str.strip_prefix(r"\\?\").unwrap_or(&raw_str).to_string();
 
-        let mut already_loaded = is_module_loaded(pid, DLL_NAME);
+        let mut remote_base = find_module_base(pid, DLL_NAME);
+        let already_loaded = remote_base.is_some();
         if !already_loaded {
             let access = PROCESS_CREATE_THREAD
                 | PROCESS_QUERY_INFORMATION
@@ -478,12 +532,34 @@ mod win32_pipe {
                     }
                 }
             }
-        } else {
-            already_loaded = true;
+
+            remote_base = find_module_base(pid, DLL_NAME);
         }
 
+        let Some(base) = remote_base else {
+            return Err(format!(
+                "LoadLibraryW returned, but {DLL_NAME} is not present in {TARGET_EXE} module list (blocked by target process / Hyperion)."
+            ));
+        };
+
         // Poll briefly for the DLL's pipe server thread to bind \\.\pipe\Cryp3dExecutor.
-        match poll_pipe_connected(30, 100) {
+        if let Ok(msg) = poll_pipe_connected(10, 100) {
+            return Ok(ExecutorInjectResult {
+                ok: true,
+                pid,
+                dll_path: clean_str,
+                connected: true,
+                message: msg,
+            });
+        }
+
+        // Fallback: explicitly invoke Cryp3dEnsureServer in case DllMain thread creation was deferred/blocked.
+        let ensure_note = match try_ensure_pipe_server(pid, base, &clean_str) {
+            Ok(()) => "Cryp3dEnsureServer invoked".to_string(),
+            Err(e) => e,
+        };
+
+        match poll_pipe_connected(20, 100) {
             Ok(msg) => Ok(ExecutorInjectResult {
                 ok: true,
                 pid,
@@ -518,7 +594,7 @@ mod win32_pipe {
                     dll_path: clean_str,
                     connected: false,
                     message: format!(
-                        "{state}, but named pipe did not respond within 3s ({pipe_err}). DLL diag: [{diag_tail}]"
+                        "{state}, but named pipe did not respond within 3s ({pipe_err}). [{ensure_note}] DLL diag: [{diag_tail}]"
                     ),
                 })
             }
