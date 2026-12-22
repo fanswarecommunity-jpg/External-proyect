@@ -364,6 +364,157 @@ pub fn has_line_of_sight(cam_pos: Vec3, target_pos: Vec3, obstacles: &[WorldObst
     true
 }
 
+/// Builds a Roblox `Camera.Rotation` (`Mat3`, right-handed Y-up, -Z forward) looking from `cam_pos` at `target_pos`.
+pub fn look_at_mat3(cam_pos: Vec3, target_pos: Vec3) -> Option<Mat3> {
+    if !cam_pos.is_finite() || !target_pos.is_finite() {
+        return None;
+    }
+    let diff = target_pos.sub(cam_pos);
+    let dist = diff.length();
+    if !dist.is_finite() || dist < 1e-4 {
+        return None;
+    }
+    let look = diff.scale(1.0 / dist);
+    let back = Vec3 {
+        x: -look.x,
+        y: -look.y,
+        z: -look.z,
+    };
+    let ref_up = if back.y.abs() > 0.995 {
+        Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    } else {
+        Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    };
+    // right = normalize(cross(ref_up, back))
+    let rx = ref_up.y * back.z - ref_up.z * back.y;
+    let ry = ref_up.z * back.x - ref_up.x * back.z;
+    let rz = ref_up.x * back.y - ref_up.y * back.x;
+    let rlen = (rx * rx + ry * ry + rz * rz).sqrt();
+    if !rlen.is_finite() || rlen < 1e-5 {
+        return None;
+    }
+    let right = Vec3 {
+        x: rx / rlen,
+        y: ry / rlen,
+        z: rz / rlen,
+    };
+    // up = cross(back, right)
+    let up = Vec3 {
+        x: back.y * right.z - back.z * right.y,
+        y: back.z * right.x - back.x * right.z,
+        z: back.x * right.y - back.y * right.x,
+    };
+    let mat = Mat3 {
+        m: [
+            right.x, up.x, back.x, right.y, up.y, back.y, right.z, up.z, back.z,
+        ],
+    };
+    if mat.is_finite() {
+        Some(mat)
+    } else {
+        None
+    }
+}
+
+/// Projects a 3D oriented bounding box into a 2D convex hull polygon (screen pixel coordinates) for Chams rendering.
+pub fn project_obb_hull(
+    pos: Vec3,
+    rot: &Mat3,
+    size: Vec3,
+    cam_pos: Vec3,
+    cam_rot: &Mat3,
+    vfov_deg: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> Option<Vec<(i32, i32)>> {
+    if !pos.is_finite() || !rot.is_finite() || !size.is_finite() {
+        return None;
+    }
+    let hx = rot.right().scale(size.x * 0.5);
+    let hy = rot.up().scale(size.y * 0.5);
+    let hz = Vec3 {
+        x: rot.m[2],
+        y: rot.m[5],
+        z: rot.m[8],
+    }
+    .scale(size.z * 0.5);
+
+    let mut pts: Vec<Vec2> = Vec::with_capacity(8);
+    for sx in [-1.0_f32, 1.0] {
+        for sy in [-1.0_f32, 1.0] {
+            for sz in [-1.0_f32, 1.0] {
+                let corner = pos
+                    .add(hx.scale(sx))
+                    .add(hy.scale(sy))
+                    .add(hz.scale(sz));
+                if let Some(sp) =
+                    world_to_screen(corner, cam_pos, cam_rot, vfov_deg, viewport_w, viewport_h)
+                {
+                    pts.push(sp.pos);
+                }
+            }
+        }
+    }
+
+    if pts.len() < 3 {
+        return None;
+    }
+
+    // Andrew's monotone chain convex hull
+    pts.sort_by(|a, b| {
+        a.x.partial_cmp(&b.x)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
+    });
+
+    let cross = |o: Vec2, a: Vec2, b: Vec2| -> f32 {
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    };
+
+    let mut hull: Vec<Vec2> = Vec::with_capacity(pts.len() + 1);
+    for &p in &pts {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower_len = hull.len() + 1;
+    for &p in pts.iter().rev().skip(1) {
+        while hull.len() >= lower_len && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0
+        {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    if hull.len() > 1 {
+        hull.pop();
+    }
+    if hull.len() < 3 {
+        return None;
+    }
+
+    Some(
+        hull.into_iter()
+            .map(|p| (p.x.round() as i32, p.y.round() as i32))
+            .collect(),
+    )
+}
+
+/// Parses a `#RRGGBB` hex color string into `(r, g, b)`, defaulting to white `(255, 255, 255)`.
+pub fn parse_hex_color(hex: &str) -> (u8, u8, u8) {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&s[0..2], 16),
+            u8::from_str_radix(&s[2..4], 16),
+            u8::from_str_radix(&s[4..6], 16),
+        ) {
+            return (r, g, b);
+        }
+    }
+    (255, 255, 255)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,5 +623,40 @@ mod tests {
         assert!(pred.x > pos.x);
         assert!((pred.y - pos.y).abs() < 1e-6);
         assert!((pred.z - pos.z).abs() < 1e-6);
+    }
+
+    #[test]
+    fn look_at_mat3_centers_target_on_screen() {
+        let cam_pos = Vec3 { x: 10.0, y: 5.0, z: 20.0 };
+        let target = Vec3 { x: -15.0, y: 12.0, z: -30.0 };
+        let rot = look_at_mat3(cam_pos, target).expect("look_at should succeed");
+        let sp = world_to_screen(target, cam_pos, &rot, 70.0, 1920.0, 1080.0)
+            .expect("target should project in front");
+        assert!((sp.pos.x - 960.0).abs() < 1e-2);
+        assert!((sp.pos.y - 540.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn project_obb_hull_produces_valid_polygon() {
+        let cam_pos = Vec3 { x: 0.0, y: 5.0, z: 0.0 };
+        let hull = project_obb_hull(
+            Vec3 { x: 0.0, y: 5.0, z: -20.0 },
+            &identity_rot(),
+            Vec3 { x: 2.0, y: 2.0, z: 1.0 },
+            cam_pos,
+            &identity_rot(),
+            70.0,
+            1920.0,
+            1080.0,
+        )
+        .expect("OBB ahead of camera should project to convex hull");
+        assert!(hull.len() >= 4);
+    }
+
+    #[test]
+    fn parse_hex_color_handles_valid_and_invalid() {
+        assert_eq!(parse_hex_color("#ff3b30"), (255, 59, 48));
+        assert_eq!(parse_hex_color("5eead4"), (94, 234, 212));
+        assert_eq!(parse_hex_color("bad"), (255, 255, 255));
     }
 }

@@ -9,6 +9,7 @@ pub struct EspBox {
     pub health_ratio: f32,
     pub name: String,
     pub foot: Vec2,
+    pub chams_polys: Vec<Vec<(i32, i32)>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -16,7 +17,9 @@ pub struct OverlayFrame {
     pub boxes: Vec<EspBox>,
     pub draw_boxes: bool,
     pub draw_tracers: bool,
+    pub draw_chams: bool,
     pub draw_life: bool,
+    pub box_color: (u8, u8, u8),
     pub fov_radius_px: Option<i32>,
 }
 
@@ -378,9 +381,17 @@ mod win32_overlay {
                 SetBkMode(self.mem_dc, TRANSPARENT as i32);
                 SetTextColor(self.mem_dc, rgb(240, 240, 245));
 
-                let box_pen = CreatePen(PS_SOLID, 1, rgb(255, 255, 255));
+                let (br, bg, bb) = frame.box_color;
+                let (br, bg, bb) = if br == 0 && bg == 0 && bb == 0 {
+                    (1, 1, 1)
+                } else {
+                    (br, bg, bb)
+                };
+                let box_pen = CreatePen(PS_SOLID, 1, rgb(br, bg, bb));
                 let tracer_pen = CreatePen(PS_SOLID, 1, rgb(180, 210, 255));
                 let fov_pen = CreatePen(PS_SOLID, 1, rgb(220, 220, 235));
+                let chams_pen = CreatePen(PS_SOLID, 1, rgb(170, 235, 255));
+                let chams_brush = CreateSolidBrush(rgb(95, 195, 255));
                 let null_brush = GetStockObject(NULL_BRUSH as i32);
                 let old_brush = SelectObject(self.mem_dc, null_brush);
 
@@ -398,6 +409,26 @@ mod win32_overlay {
                         );
                         SelectObject(self.mem_dc, old_pen);
                     }
+                }
+
+                if frame.draw_chams {
+                    let prev_pen = SelectObject(self.mem_dc, chams_pen as HGDIOBJ);
+                    let prev_brush = SelectObject(self.mem_dc, chams_brush as HGDIOBJ);
+                    for b in &frame.boxes {
+                        for poly in &b.chams_polys {
+                            if poly.len() >= 3 {
+                                let pts: Vec<POINT> =
+                                    poly.iter().map(|&(px, py)| POINT { x: px, y: py }).collect();
+                                windows_sys::Win32::Graphics::Gdi::Polygon(
+                                    self.mem_dc,
+                                    pts.as_ptr(),
+                                    pts.len() as i32,
+                                );
+                            }
+                        }
+                    }
+                    SelectObject(self.mem_dc, prev_brush);
+                    SelectObject(self.mem_dc, prev_pen);
                 }
 
                 for b in &frame.boxes {
@@ -447,6 +478,8 @@ mod win32_overlay {
                 DeleteObject(box_pen as HGDIOBJ);
                 DeleteObject(tracer_pen as HGDIOBJ);
                 DeleteObject(fov_pen as HGDIOBJ);
+                DeleteObject(chams_pen as HGDIOBJ);
+                DeleteObject(chams_brush as HGDIOBJ);
 
                 GdiFlush();
                 if self.win11_mode && !self.dib_bits.is_null() {

@@ -50,6 +50,8 @@ pub struct EngineConfig {
     pub esp_on: bool,
     #[serde(rename = "esp.boxes")]
     pub esp_boxes: bool,
+    #[serde(rename = "esp.boxColor")]
+    pub esp_box_color: String,
     #[serde(rename = "esp.tracers")]
     pub esp_tracers: bool,
     #[serde(rename = "esp.chams")]
@@ -218,8 +220,8 @@ impl EngineState {
 mod win32_worker {
     use super::*;
     use crate::math::{
-        aim_delta, aim_delta_accum, has_line_of_sight, predict_target_pos, world_to_screen, Mat3,
-        Vec2, Vec3, WorldObstacle,
+        aim_delta_accum, has_line_of_sight, look_at_mat3, parse_hex_color, predict_target_pos,
+        project_obb_hull, world_to_screen, Mat3, Vec2, Vec3, WorldObstacle,
     };
     use crate::memory::ProcessHandle;
     use crate::overlay::{find_target_window, EspBox, OverlayFrame, OverlayWindow};
@@ -421,6 +423,7 @@ mod win32_worker {
         let mut was_rage = false;
         let mut tornado_angle: f32 = 0.0;
         let mut last_frame_time = Instant::now();
+        let mut sil_restore_rot: Option<(usize, Mat3, Instant)> = None;
 
         while running.load(Ordering::SeqCst) {
             if !proc.is_alive() {
@@ -456,8 +459,9 @@ mod win32_worker {
             let need_wallcheck = cfg.aim_wall || cfg.trig_wall;
             let scan_obstacles_now = need_wallcheck
                 && (last_obs_scan.elapsed() >= Duration::from_millis(250) || cached_obstacles.is_empty());
+            let collect_chams = cfg.esp_on && cfg.esp_chams;
 
-            match read_frame_snapshot(&proc, &offsets, scan_obstacles_now) {
+            match read_frame_snapshot(&proc, &offsets, scan_obstacles_now, collect_chams) {
                 Ok(snap) => {
                     if scan_obstacles_now || snap.place_id != last_place_id {
                         if scan_obstacles_now {
@@ -527,10 +531,10 @@ mod win32_worker {
                         y: vh * 0.5,
                     };
 
-                    let mut best_sil: Option<(f32, Vec2)> = None;
+                    let mut best_sil: Option<(f32, Vec2, Vec3)> = None;
                     let mut best_aim_closest: Option<(usize, f32, Vec2)> = None;
                     let mut locked_aim_candidate: Option<(usize, f32, Vec2)> = None;
-                    let mut closest_enemy: Option<(f32, Vec3, Option<Mat3>)> = None;
+                    let mut closest_enemy: Option<(f32, Vec3, Vec3, Option<Mat3>)> = None;
                     let mut trigger_hit = false;
                     let local_origin = snap.local_char.root_pos.unwrap_or(snap.cam_pos);
 
@@ -552,8 +556,11 @@ mod win32_worker {
                         let head_w = ent.head_pos.or(ent.root_pos).unwrap_or_default();
                         let root_w = ent.root_pos.or(ent.head_pos).unwrap_or_default();
                         let dist_3d = local_origin.dist(root_w);
-                        if closest_enemy.map_or(true, |(best_d, _, _)| dist_3d < best_d) {
-                            closest_enemy = Some((dist_3d, root_w, ent.root_rot));
+                        // RageBot only targets actual Players (never Dummies/NPCs).
+                        if ent.is_player
+                            && closest_enemy.map_or(true, |(best_d, _, _, _)| dist_3d < best_d)
+                        {
+                            closest_enemy = Some((dist_3d, root_w, head_w, ent.root_rot));
                         }
 
                         // Update smoothed 3D velocity for Predict
@@ -614,9 +621,9 @@ mod win32_worker {
                             if let Some(hs) = head_s {
                                 let sil_dist = hs.pos.dist(center);
                                 if sil_dist <= computed_fov_px_f
-                                    && best_sil.map_or(true, |(best_d, _)| sil_dist < best_d)
+                                    && best_sil.map_or(true, |(best_d, _, _)| sil_dist < best_d)
                                 {
-                                    best_sil = Some((sil_dist, hs.pos));
+                                    best_sil = Some((sil_dist, hs.pos, head_w));
                                 }
 
                                 let aim_world = if cfg.aim_predict {
@@ -673,6 +680,25 @@ mod win32_worker {
 
                         if cfg.esp_on {
                             let studs = studs_to_head.round() as i32;
+                            let chams_polys = if cfg.esp_chams {
+                                ent.chams_parts
+                                    .iter()
+                                    .filter_map(|p| {
+                                        project_obb_hull(
+                                            p.pos,
+                                            &p.rot,
+                                            p.size,
+                                            snap.cam_pos,
+                                            &snap.cam_rot,
+                                            snap.fov_deg,
+                                            vw,
+                                            vh,
+                                        )
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
                             boxes.push(EspBox {
                                 x: bx.round() as i32,
                                 y: by.round() as i32,
@@ -681,6 +707,7 @@ mod win32_worker {
                                 health_ratio: (ent.health / ent.max_health.max(1.0)).clamp(0.0, 1.0),
                                 name: format!("{} [{}m]", ent.name, studs),
                                 foot: bot_s.pos,
+                                chams_polys,
                             });
                         }
                     }
@@ -697,13 +724,24 @@ mod win32_worker {
                     }
 
                     if focused {
+                        if let Some((cam_addr, orig_rot, restore_at)) = sil_restore_rot {
+                            if !lbutton_now && Instant::now() >= restore_at {
+                                if proc.can_write {
+                                    proc.write(cam_addr + offsets.camera_rotation, &orig_rot);
+                                }
+                                sil_restore_rot = None;
+                            }
+                        }
+
                         if let Some(ref mut ov) = overlay {
                             if cfg.esp_on || draw_fov_px.is_some() {
                                 let frame = OverlayFrame {
                                     boxes,
                                     draw_boxes: cfg.esp_on && cfg.esp_boxes,
                                     draw_tracers: cfg.esp_on && cfg.esp_tracers,
+                                    draw_chams: cfg.esp_on && cfg.esp_chams,
                                     draw_life: cfg.esp_on && cfg.esp_life,
+                                    box_color: parse_hex_color(&cfg.esp_box_color),
                                     fov_radius_px: draw_fov_px,
                                 };
                                 ov.render(rect, &frame);
@@ -713,14 +751,26 @@ mod win32_worker {
                         }
 
                         if cfg.sil_on && lbutton_pressed {
-                            if let Some((_, target_pos)) = best_sil {
+                            if let Some((_, target_pos, head_w)) = best_sil {
                                 prng_state ^= prng_state << 13;
                                 prng_state ^= prng_state >> 17;
                                 prng_state ^= prng_state << 5;
                                 let roll = (prng_state % 100) as u8;
                                 if roll < cfg.sil_hit.min(100) {
-                                    let (dx, dy) = aim_delta(target_pos, center, 1, 100);
-                                    send_mouse_move(dx, dy);
+                                    if proc.can_write {
+                                        if let Some(rot) = look_at_mat3(snap.cam_pos, head_w) {
+                                            sil_restore_rot = Some((
+                                                snap.cam_ptr,
+                                                snap.cam_rot,
+                                                Instant::now() + Duration::from_millis(24),
+                                            ));
+                                            proc.write(snap.cam_ptr + offsets.camera_rotation, &rot);
+                                        }
+                                    } else {
+                                        let dx = (target_pos.x - center.x).round() as i32;
+                                        let dy = (target_pos.y - center.y).round() as i32;
+                                        send_mouse_move(dx, dy);
+                                    }
                                 }
                             }
                         }
@@ -838,15 +888,18 @@ mod win32_worker {
                             was_noclip = false;
                         }
 
-                        // ---------- Others: Rage bot ----------
+                        // ---------- Others: Rage bot (Players only, never Dummies) ----------
                         if cfg.rage_on {
                             if let Some(hum) = snap.local_char.humanoid {
                                 let walk_speed = 16.0 + (cfg.rage_speed.clamp(1, 100) as f32 / 100.0) * 104.0;
                                 proc.write(hum + offsets.humanoid_walk_speed, &walk_speed);
+                                if cfg.rage_behind || cfg.rage_tornado {
+                                    proc.write(hum + offsets.humanoid_platform_stand, &1u8);
+                                }
                             }
                             if let Some(root_prim) = snap.local_char.root_prim {
                                 if cfg.rage_behind {
-                                    if let Some((_, enemy_pos, enemy_rot)) = closest_enemy {
+                                    if let Some((_, enemy_pos, _, enemy_rot)) = closest_enemy {
                                         let mut back = enemy_rot.map_or(
                                             Vec3 { x: 0.0, y: 0.0, z: 1.0 },
                                             |r| Vec3 { x: r.m[2], y: 0.0, z: r.m[8] },
@@ -875,7 +928,7 @@ mod win32_worker {
                                     };
                                     proc.write(root_prim + offsets.primitive_rotation, &spin_rot);
                                     if !cfg.rage_behind {
-                                        if let Some((_, enemy_pos, _)) = closest_enemy {
+                                        if let Some((_, enemy_pos, _, _)) = closest_enemy {
                                             let orbit_pos = Vec3 {
                                                 x: enemy_pos.x + c * 5.0,
                                                 y: enemy_pos.y,
@@ -891,14 +944,48 @@ mod win32_worker {
                                     }
                                 }
                             }
+                            if let Some((dist_3d, _, enemy_head, _)) = closest_enemy {
+                                let mut aimed = false;
+                                if proc.can_write {
+                                    if let Some(rot) = look_at_mat3(snap.cam_pos, enemy_head) {
+                                        proc.write(snap.cam_ptr + offsets.camera_rotation, &rot);
+                                        aimed = true;
+                                    }
+                                } else if let Some(hs) = world_to_screen(
+                                    enemy_head,
+                                    snap.cam_pos,
+                                    &snap.cam_rot,
+                                    snap.fov_deg,
+                                    vw,
+                                    vh,
+                                ) {
+                                    let dx = (hs.pos.x - center.x).round() as i32;
+                                    let dy = (hs.pos.y - center.y).round() as i32;
+                                    send_mouse_move(dx, dy);
+                                    aimed = true;
+                                }
+                                if aimed
+                                    && (cfg.rage_behind || cfg.rage_tornado || dist_3d <= 35.0)
+                                    && trigger_release_at.is_none()
+                                    && last_trigger.elapsed() >= Duration::from_millis(60)
+                                {
+                                    send_left_button(true);
+                                    trigger_release_at = Some(Instant::now() + Duration::from_millis(16));
+                                    last_trigger = Instant::now();
+                                }
+                            }
                             was_rage = true;
                         } else if was_rage {
                             if let Some(hum) = snap.local_char.humanoid {
                                 proc.write(hum + offsets.humanoid_walk_speed, &16.0_f32);
+                                if !cfg.fly_on {
+                                    proc.write(hum + offsets.humanoid_platform_stand, &0u8);
+                                }
                             }
                             was_rage = false;
                         }
                     } else {
+                        sil_restore_rot = None;
                         locked_target = None;
                         trigger_acquired_at = None;
                         aim_rem_x = 0.0;

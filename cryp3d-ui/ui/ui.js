@@ -12,13 +12,14 @@
     "trig.on": false, "trig.react": 120, "trig.wall": true, "trig.mode": "rmb",
     "sil.on": false, "sil.showFov": false, "sil.fov": 90, "sil.hit": 75,
     "dl.on": false, "dl.stick": 50, "dl.react": 150,
-    "esp.on": false, "esp.boxes": true, "esp.tracers": false, "esp.chams": false, "esp.life": true,
+    "esp.on": false, "esp.boxes": true, "esp.boxColor": "#ffffff", "esp.tracers": false, "esp.chams": false, "esp.life": true,
     "av.spin": true,
     "str.on": false, "str.amt": 35,
     "sky.on": false, "sky.id": "", "sky.view": "current", "sky.time": "day",
     "vis.skin": false, "cfg.preset": "", "os.mode": "",
     "fly.on": false, "fly.speed": 35, "noclip.on": false,
     "rage.on": false, "rage.speed": 50, "rage.tornado": false, "rage.behind": false,
+    "exec.on": false, "exec.identity": "8", "exec.autoExec": false,
     "whitelist": [],
   };
   const RANGE = { // key: [min, max, unit]
@@ -59,6 +60,7 @@
     back: svg('<path d="M10 3 5 8l5 5"/>'),
     image: svg('<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="6" cy="7" r="1"/><path d="m3 12 3.5-3 3 2.5 2-1.5 2.5 2"/>'),
     cfg: svg('<path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/>'),
+    code: svg('<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3l-2 10"/>'),
   };
 
   // ---------- Reusable components ----------
@@ -150,10 +152,12 @@
       body: slider("dl.stick", "Stickiness") + slider("dl.react", "Reaction Time") })
   );
 
+  const BOX_SWATCHES = ["#ffffff", "#5eead4", "#f87171", "#fbbf24", "#a78bfa"];
   const players = col(
     card({ icon: "esp", title: "ESP", desc: "Player overlay options", key: "esp.on", gate: false,
       body: exp("esp.on", `<div class="chk-grid">${[["boxes", "Boxes"], ["tracers", "Tracers"], ["chams", "Chams"], ["life", "Life"]]
         .map(([k, l]) => `<button type="button" class="chk" role="checkbox" data-key="esp.${k}">${l}</button>`).join("")}</div>
+        ${row("Boxes Color", `<div class="color-ctrl"><div class="color-swatches">${BOX_SWATCHES.map((c) => `<button type="button" class="swatch" style="--sw:${c}" data-swatch="${c}" aria-label="Color ${c}"></button>`).join("")}</div><input type="color" class="color-in" id="esp-box-color" data-key="esp.boxColor" aria-label="Boxes Color"><span class="color-hex" id="esp-box-hex">#FFFFFF</span></div>`, "Outline color for 2D boxes")}
         <div class="note">Toggle options to see them applied to the preview.</div>`) })
   ) + col(
     `<article class="card grow"><header class="card-h"><span class="ico">${IC.cube}</span><div class="ttl"><span class="ttl-line">Avatar Preview</span><small>Interactive 3D placeholder model</small></div></header>${avatar}</article>`
@@ -190,7 +194,39 @@
       body: exp("rage.on", slider("rage.speed", "Speed") + toggleRow("rage.tornado", "Tornado", "Spin & orbit around target") + toggleRow("rage.behind", "Behind people", "Stay behind closest person")) })
   );
 
-  const executor = "";
+  const executor = `<div class="col span2"><div class="exec-wrap">
+    ${card({ icon: "code", title: "Executor", desc: "Toggle to reveal Luau tabs, editor, and internal execution configs", key: "exec.on", gate: false,
+      head: `<span class="badge" id="exec-badge">Disabled</span>`, body: "" })}
+    <div class="exec-grid" id="exec-body" hidden>
+      <article class="card grow">
+        <header class="card-h"><span class="ico">${IC.code}</span><div class="ttl"><span class="ttl-line">Luau Script</span><small>Multi-tab script editor</small></div></header>
+        <div class="exec-tabs" id="exec-tabs"></div>
+        <div class="card-b fill">
+          <textarea class="code-ed" id="exec-code" spellcheck="false" placeholder="-- Write Luau code here..."></textarea>
+          <div class="exec-bar">
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn primary" id="exec-run">Execute</button>
+              <button type="button" class="btn" id="exec-clear">Clear</button>
+              <button type="button" class="btn" id="exec-open">Open</button>
+              <button type="button" class="btn" id="exec-save">Save</button>
+              <input type="file" id="exec-file" accept=".lua,.luau,.txt" hidden>
+            </div>
+            <span class="lbl" id="exec-lines" style="font-size:10.5px;color:var(--text-dim)">1 line</span>
+          </div>
+        </div>
+      </article>
+      <article class="card grow">
+        <header class="card-h"><span class="ico">${IC.cfg}</span><div class="ttl"><span class="ttl-line">Configs &amp; Console</span><small>Offsets 0.751.0.7511602 (version-c1f9d027352b4852)</small></div></header>
+        <div class="card-b fill">
+          ${row("Internal Bridge", `<div style="display:flex;align-items:center;gap:6px"><span class="badge" id="exec-conn">Offline</span><button type="button" class="btn" id="exec-ping" style="height:24px;padding:0 9px">Check</button></div>`, "Named pipe \\\\.\\pipe\\Cryp3dExecutor")}
+          ${seg("exec.identity", "Thread Identity", [["2", "2"], ["3", "3"], ["6", "6"], ["8", "8"]])}
+          ${toggleRow("exec.autoExec", "Auto-Execute", "Run active script when bridge connects")}
+          <div class="lbl-sm">Console Output</div>
+          <div class="exec-out" id="exec-out">Executor ready. Toggle Check to probe internal DLL bridge.</div>
+        </div>
+      </article>
+    </div>
+  </div></div>`;
 
   const config = col(
     card({ icon: "save", title: "Save Your Config", desc: "Saved as a .c3d file in the app config folder",
@@ -218,7 +254,7 @@
         el.value = v; el.style.setProperty("--p", `${((v - el.min) / (el.max - el.min)) * 100}%`);
         const o = $(`[data-out="${k}"]`); if (o) o.textContent = v + RANGE[k][2];
       } else if (el.matches(".seg, .tiles")) el.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === v)));
-      else if (el.matches("input.input") && el.value !== v) el.value = v;
+      else if (el.matches("input.input, input.color-in") && el.value !== v) el.value = v;
     });
     document.querySelectorAll("[data-gate]").forEach((el) => {
       const on = S[el.dataset.gate]; el.classList.toggle("dim", !on); el.toggleAttribute("inert", !on);
@@ -233,9 +269,20 @@
       stage.classList.toggle("on-" + o, on);
       $(`[data-lg="${o}"]`).classList.toggle("on", on);
     });
+    const boxColor = /^#[0-9a-f]{6}$/i.test(S["esp.boxColor"] || "") ? S["esp.boxColor"] : "#ffffff";
+    stage.style.setProperty("--esp-box-color", boxColor);
+    const hexOut = $("#esp-box-hex"); if (hexOut) hexOut.textContent = boxColor.toUpperCase();
+    document.querySelectorAll("[data-swatch]").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.swatch.toLowerCase() === boxColor.toLowerCase()));
+    });
     $("#spin").classList.toggle("chams", esp && S["esp.chams"]);
     $("#spin").classList.toggle("paused", !S["av.spin"]);
     $("#av-spin").style.opacity = S["av.spin"] ? 1 : .55;
+    // Executor visibility (tabs, configs, luau code only appear when toggled on)
+    const execOn = Boolean(S["exec.on"]);
+    const execBody = $("#exec-body"); if (execBody) execBody.hidden = !execOn;
+    const execBadge = $("#exec-badge");
+    if (execBadge) { execBadge.textContent = execOn ? "Enabled" : "Disabled"; execBadge.classList.toggle("on", execOn); }
     // World
     $("#str-demo").style.transform = `scaleX(${1 + (S["str.amt"] / 100) * (S["str.on"] ? 1.4 : 0)})`;
     const sky = $("#sky"), hasId = S["sky.id"].length > 0;
@@ -269,10 +316,13 @@
     if (t && !t.disabled) return set(t.dataset.key, !S[t.dataset.key]);
     const b = e.target.closest(".seg button, .tiles button");
     if (b) set(b.parentElement.dataset.key, b.dataset.v);
+    const swt = e.target.closest("[data-swatch]");
+    if (swt) set("esp.boxColor", swt.dataset.swatch);
   });
   document.addEventListener("input", (e) => {
     const el = e.target;
     if (el.matches('input[type="range"][data-key]')) { S[el.dataset.key] = Number(el.value); save(); sync(); }
+    else if (el.matches('input.color-in[data-key]')) { S[el.dataset.key] = el.value; save(); sync(); }
     else if (el.id === "sky-id") { el.value = el.value.replace(/\D/g, ""); set("sky.id", el.value); }
   });
   $("#av-spin").addEventListener("click", () => set("av.spin", !S["av.spin"]));
@@ -455,6 +505,135 @@
   });
   pc.addEventListener("keydown", (e) => {
     const o = e.target.closest("[data-open]"); if (o && e.key === "Enter") { detail = o.dataset.open; renderPresetCards(); }
+  });
+
+  // ---------- Executor (tabs, Luau code, configs, IPC bridge) ----------
+  const EXEC_TABS_KEY = "cryp3d.ui.execTabs";
+  let execTabs = read(EXEC_TABS_KEY);
+  if (!Array.isArray(execTabs) || !execTabs.length) {
+    execTabs = [{ name: "Script 1", code: 'print("Cryp3d Luau ready")' }];
+  }
+  let execActive = 0;
+  const execTabsEl = $("#exec-tabs"), execCodeEl = $("#exec-code"), execOutEl = $("#exec-out"), execLinesEl = $("#exec-lines");
+  const saveExecTabs = () => write(EXEC_TABS_KEY, execTabs);
+  const logExec = (text, cls = "") => {
+    if (!execOutEl) return;
+    const line = document.createElement("div");
+    if (cls) line.className = cls;
+    line.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+    execOutEl.appendChild(line);
+    execOutEl.scrollTop = execOutEl.scrollHeight;
+  };
+  const updateExecLines = () => {
+    if (!execCodeEl || !execLinesEl) return;
+    const n = execCodeEl.value.split("\n").length;
+    execLinesEl.textContent = `${n} line${n === 1 ? "" : "s"}`;
+  };
+  function renderExecTabs() {
+    if (!execTabsEl || !execCodeEl) return;
+    execActive = Math.max(0, Math.min(execActive, execTabs.length - 1));
+    execTabsEl.innerHTML = execTabs.map((t, i) => `
+      <button type="button" class="exec-tab ${i === execActive ? "active" : ""}" data-etab="${i}">
+        <span>${t.name.replace(/</g, "&lt;")}</span>
+        ${execTabs.length > 1 ? `<span class="x" data-eclose="${i}" aria-label="Close">×</span>` : ""}
+      </button>`).join("") + `<button type="button" class="exec-add" id="exec-add" title="New script tab" aria-label="New script tab">+</button>`;
+    execCodeEl.value = execTabs[execActive].code || "";
+    updateExecLines();
+  }
+  if (execTabsEl) {
+    renderExecTabs();
+    execTabsEl.addEventListener("click", (e) => {
+      const closeBtn = e.target.closest("[data-eclose]");
+      if (closeBtn) {
+        e.stopPropagation();
+        const idx = Number(closeBtn.dataset.eclose);
+        if (execTabs.length > 1) {
+          execTabs.splice(idx, 1);
+          if (execActive >= execTabs.length) execActive = execTabs.length - 1;
+          saveExecTabs(); renderExecTabs();
+        }
+        return;
+      }
+      const tabBtn = e.target.closest("[data-etab]");
+      if (tabBtn) { execActive = Number(tabBtn.dataset.etab); renderExecTabs(); return; }
+      if (e.target.closest("#exec-add")) {
+        execTabs.push({ name: `Script ${execTabs.length + 1}`, code: "" });
+        execActive = execTabs.length - 1;
+        saveExecTabs(); renderExecTabs();
+      }
+    });
+  }
+  if (execCodeEl) {
+    execCodeEl.addEventListener("input", () => {
+      execTabs[execActive].code = execCodeEl.value;
+      saveExecTabs(); updateExecLines();
+    });
+    execCodeEl.addEventListener("keydown", (e) => {
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const s = execCodeEl.selectionStart, end = execCodeEl.selectionEnd;
+        execCodeEl.value = execCodeEl.value.slice(0, s) + "  " + execCodeEl.value.slice(end);
+        execCodeEl.selectionStart = execCodeEl.selectionEnd = s + 2;
+        execTabs[execActive].code = execCodeEl.value;
+        saveExecTabs();
+      }
+    });
+  }
+  async function checkExecBridge() {
+    const connEl = $("#exec-conn");
+    if (!invoke || !connEl) return;
+    try {
+      const st = await invoke("get_executor_status");
+      connEl.textContent = st.connected ? "Connected" : "Offline";
+      connEl.classList.toggle("on", st.connected);
+      logExec(st.message, st.connected ? "ok" : "err");
+      if (st.connected && S["exec.autoExec"] && execCodeEl && execCodeEl.value.trim()) {
+        await runExecScript();
+      }
+    } catch (err) {
+      connEl.textContent = "Offline"; connEl.classList.remove("on");
+      logExec(String(err), "err");
+    }
+  }
+  async function runExecScript() {
+    if (!execCodeEl) return;
+    const code = execCodeEl.value;
+    if (!code.trim()) return logExec("Script editor is empty.", "err");
+    if (!invoke) return logExec("Tauri IPC unavailable in browser preview.", "err");
+    try {
+      const res = await invoke("execute_luau", {
+        code,
+        chunkName: execTabs[execActive].name || "cryp3d",
+        identity: Number(S["exec.identity"] || 8),
+      });
+      logExec(res.output, res.ok ? "ok" : "err");
+    } catch (err) {
+      logExec(String(err), "err");
+    }
+  }
+  $("#exec-run")?.addEventListener("click", runExecScript);
+  $("#exec-ping")?.addEventListener("click", checkExecBridge);
+  $("#exec-clear")?.addEventListener("click", () => {
+    if (!execCodeEl) return;
+    execCodeEl.value = ""; execTabs[execActive].code = ""; saveExecTabs(); updateExecLines();
+  });
+  $("#exec-open")?.addEventListener("click", () => $("#exec-file")?.click());
+  $("#exec-file")?.addEventListener("change", async (e) => {
+    const f = e.target.files[0]; if (!f || !execCodeEl) return;
+    const txt = await f.text();
+    execTabs.push({ name: f.name.slice(0, 20), code: txt });
+    execActive = execTabs.length - 1;
+    saveExecTabs(); renderExecTabs();
+    logExec(`Loaded ${f.name}`, "ok");
+  });
+  $("#exec-save")?.addEventListener("click", () => {
+    if (!execCodeEl) return;
+    const blob = new Blob([execCodeEl.value], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(execTabs[execActive].name || "script").replace(/[^\w.-]+/g, "_")}.luau`;
+    a.click();
+    URL.revokeObjectURL(a.href);
   });
 
   // ---------- Boot ----------

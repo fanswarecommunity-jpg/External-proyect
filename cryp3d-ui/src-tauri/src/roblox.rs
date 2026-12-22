@@ -4,12 +4,14 @@ use crate::math::{Mat3, Vec3, WorldObstacle};
 pub struct EntitySnapshot {
     pub instance_addr: usize,
     pub name: String,
+    pub is_player: bool,
     pub team_color: i32,
     pub health: f32,
     pub max_health: f32,
     pub head_pos: Option<Vec3>,
     pub root_pos: Option<Vec3>,
     pub root_rot: Option<Mat3>,
+    pub chams_parts: Vec<WorldObstacle>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -23,6 +25,7 @@ pub struct LocalCharacterSnapshot {
 #[derive(Debug, Clone)]
 pub struct FrameSnapshot {
     pub place_id: u64,
+    pub cam_ptr: usize,
     pub cam_pos: Vec3,
     pub cam_rot: Mat3,
     pub fov_deg: f32,
@@ -195,6 +198,7 @@ mod reader {
         proc: &ProcessHandle,
         offs: &RobloxOffsets,
         collect_obstacles: bool,
+        collect_chams: bool,
     ) -> Result<FrameSnapshot, String> {
         if offs.fake_datamodel_pointer >= proc.module_size as usize {
             return Err("FakeDataModel RVA exceeds RobloxPlayerBeta.exe module size (build mismatch).".into());
@@ -389,6 +393,7 @@ mod reader {
             let mut head_pos = None;
             let mut root_pos = None;
             let mut root_rot = None;
+            let mut chams_parts = Vec::new();
             let model_children = read_children(proc, offs, inst);
 
             for &part in &model_children {
@@ -427,6 +432,11 @@ mod reader {
                             }
                         }
                     }
+                    if collect_chams && pname != "HumanoidRootPart" && chams_parts.len() < 18 {
+                        if let Some(obb) = read_part_obstacle(proc, offs, part) {
+                            chams_parts.push(obb);
+                        }
+                    }
                 }
             }
 
@@ -440,17 +450,20 @@ mod reader {
             entities.push(EntitySnapshot {
                 instance_addr: inst,
                 name: mname,
+                is_player: is_player_char,
                 team_color,
                 health,
                 max_health,
                 head_pos,
                 root_pos,
                 root_rot,
+                chams_parts,
             });
         }
 
         Ok(FrameSnapshot {
             place_id,
+            cam_ptr,
             cam_pos,
             cam_rot,
             fov_deg,

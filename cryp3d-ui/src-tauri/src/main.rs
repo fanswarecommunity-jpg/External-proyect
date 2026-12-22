@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod executor;
 mod math;
 mod memory;
 mod offsets;
@@ -428,6 +429,25 @@ fn restore_custom_sky(app: AppHandle) -> Result<String, String> {
     sky::restore_sky(&app)
 }
 
+#[tauri::command]
+fn get_executor_status() -> executor::ExecutorStatus {
+    executor::get_status()
+}
+
+#[tauri::command]
+fn execute_luau(
+    code: String,
+    chunk_name: String,
+    identity: u8,
+) -> Result<executor::ExecutorExecResult, String> {
+    executor::execute(code, chunk_name, identity)
+}
+
+#[tauri::command]
+fn set_executor_config(identity: u8, auto_exec: bool) -> Result<(), String> {
+    executor::set_config(identity, auto_exec)
+}
+
 /// Minimize button.
 #[tauri::command]
 fn minimize_window(window: WebviewWindow) {
@@ -462,7 +482,10 @@ fn main() {
             get_windows_mode,
             apply_custom_sky_bytes,
             apply_custom_sky_id,
-            restore_custom_sky
+            restore_custom_sky,
+            get_executor_status,
+            execute_luau,
+            set_executor_config
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "Show", true, None::<&str>)?;
