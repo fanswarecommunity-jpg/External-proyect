@@ -57,6 +57,7 @@ elseif(CRYP3D_FETCH_LUAU)
         GIT_TAG 0.654
         GIT_SHALLOW TRUE
     )
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
     FetchContent_MakeAvailable(luau)
     target_compile_definitions(cryp3d_internal PRIVATE CRYP3D_HAS_LUAU_COMPILER=1)
     target_link_libraries(cryp3d_internal PRIVATE Luau.Compiler)

@@ -77,8 +77,11 @@ jobs:
       - name: Build cryp3d_internal.dll and stage into Tauri resources
         shell: pwsh
         run: |
-          cmake -S cryp3d-internal -B cryp3d-internal/build -A x64
+          $ErrorActionPreference = "Stop"
+          cmake -S cryp3d-internal -B cryp3d-internal/build -A x64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
           cmake --build cryp3d-internal/build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
           New-Item -ItemType Directory -Force -Path "cryp3d-ui/src-tauri/resources" | Out-Null
           Copy-Item "cryp3d-internal/build/Release/cryp3d_internal.dll" "cryp3d-ui/src-tauri/resources/cryp3d_internal.dll" -Force
           if (-not (Test-Path "cryp3d-ui/src-tauri/resources/cryp3d_internal.dll")) {
