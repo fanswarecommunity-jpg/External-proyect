@@ -30,6 +30,24 @@ HANDLE g_stop_event = nullptr;
 std::mutex g_cfg_mutex;
 ExecutorConfig g_cfg{};
 
+void write_diag(const char* msg) {
+    char dir[MAX_PATH]{};
+    DWORD n = GetTempPathA(MAX_PATH, dir);
+    if (n == 0 || n >= MAX_PATH) {
+        return;
+    }
+    char path[MAX_PATH]{};
+    std::snprintf(path, sizeof(path), "%scryp3d_internal.log", dir);
+    HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    DWORD written = 0;
+    WriteFile(f, msg, static_cast<DWORD>(std::strlen(msg)), &written, nullptr);
+    WriteFile(f, "\r\n", 2, &written, nullptr);
+    CloseHandle(f);
+}
+
 bool is_valid_ptr(uintptr_t addr) {
     if (addr < kMinUserPtr || addr > kMaxUserPtr) {
         return false;
@@ -387,8 +405,12 @@ std::string handle_command(const std::string& line) {
 }
 
 DWORD WINAPI pipe_loop(LPVOID /*param*/) {
+    write_diag("pipe_loop: entered");
     HANDLE io_event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     if (!io_event) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "pipe_loop: CreateEventA failed err=%lu", static_cast<unsigned long>(GetLastError()));
+        write_diag(buf);
         return 1;
     }
 
@@ -403,6 +425,7 @@ DWORD WINAPI pipe_loop(LPVOID /*param*/) {
         psa = &sa;
     }
 
+    bool logged_pipe_ok = false;
     while (g_running.load(std::memory_order_acquire)) {
         HANDLE pipe = CreateNamedPipeA(
             kPipeName,
@@ -415,10 +438,17 @@ DWORD WINAPI pipe_loop(LPVOID /*param*/) {
             psa
         );
         if (pipe == INVALID_HANDLE_VALUE) {
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "pipe_loop: CreateNamedPipeA failed err=%lu", static_cast<unsigned long>(GetLastError()));
+            write_diag(buf);
             if (WaitForSingleObject(g_stop_event, 250) == WAIT_OBJECT_0) {
                 break;
             }
             continue;
+        }
+        if (!logged_pipe_ok) {
+            write_diag("pipe_loop: CreateNamedPipeA ok");
+            logged_pipe_ok = true;
         }
 
         OVERLAPPED ov{};
@@ -501,16 +531,22 @@ DWORD WINAPI pipe_loop(LPVOID /*param*/) {
 
 void start_pipe_server() {
     if (g_running.exchange(true, std::memory_order_acq_rel)) {
+        write_diag("start_pipe_server: already running");
         return;
     }
     g_stop_event = CreateEventA(nullptr, TRUE, FALSE, nullptr);
     g_worker_thread = CreateThread(nullptr, 0, pipe_loop, nullptr, 0, nullptr);
     if (!g_worker_thread) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "start_pipe_server: CreateThread failed err=%lu", static_cast<unsigned long>(GetLastError()));
+        write_diag(buf);
         g_running.store(false, std::memory_order_release);
         if (g_stop_event) {
             CloseHandle(g_stop_event);
             g_stop_event = nullptr;
         }
+    } else {
+        write_diag("start_pipe_server: CreateThread ok");
     }
 }
 
@@ -533,3 +569,8 @@ void stop_pipe_server() {
 }
 
 } // namespace cryp3d::internal
+
+extern "C" __declspec(dllexport) DWORD WINAPI Cryp3dEnsureServer(LPVOID /*param*/) {
+    cryp3d::internal::start_pipe_server();
+    return 1;
+}

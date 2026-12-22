@@ -365,7 +365,8 @@ mod win32_pipe {
         let raw_str = resolved.to_string_lossy().to_string();
         let clean_str = raw_str.strip_prefix(r"\\?\").unwrap_or(&raw_str).to_string();
 
-        if !is_module_loaded(pid, DLL_NAME) {
+        let mut already_loaded = is_module_loaded(pid, DLL_NAME);
+        if !already_loaded {
             let access = PROCESS_CREATE_THREAD
                 | PROCESS_QUERY_INFORMATION
                 | PROCESS_VM_OPERATION
@@ -477,6 +478,8 @@ mod win32_pipe {
                     }
                 }
             }
+        } else {
+            already_loaded = true;
         }
 
         // Poll briefly for the DLL's pipe server thread to bind \\.\pipe\Cryp3dExecutor.
@@ -488,15 +491,37 @@ mod win32_pipe {
                 connected: true,
                 message: msg,
             }),
-            Err(pipe_err) => Ok(ExecutorInjectResult {
-                ok: false,
-                pid,
-                dll_path: clean_str,
-                connected: false,
-                message: format!(
-                    "DLL loaded into RobloxPlayerBeta.exe, but named pipe did not respond within 3s ({pipe_err})."
-                ),
-            }),
+            Err(pipe_err) => {
+                let diag_path = std::env::temp_dir().join("cryp3d_internal.log");
+                let diag_tail = std::fs::read_to_string(&diag_path)
+                    .ok()
+                    .map(|s| {
+                        s.lines()
+                            .rev()
+                            .take(3)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "no cryp3d_internal.log (DllMain/pipe_loop never ran)".into());
+                let state = if already_loaded {
+                    "DLL was already loaded in RobloxPlayerBeta.exe (restart Roblox to reload)"
+                } else {
+                    "DLL loaded into RobloxPlayerBeta.exe"
+                };
+                Ok(ExecutorInjectResult {
+                    ok: false,
+                    pid,
+                    dll_path: clean_str,
+                    connected: false,
+                    message: format!(
+                        "{state}, but named pipe did not respond within 3s ({pipe_err}). DLL diag: [{diag_tail}]"
+                    ),
+                })
+            }
         }
     }
 
