@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(cryp3d_internal SHARED
     src/dllmain.cpp
     src/executor.cpp
+    src/env.cpp
 )
 
 set_property(TARGET cryp3d_internal PROPERTY
@@ -17,6 +18,11 @@ set_property(TARGET cryp3d_internal PROPERTY
 target_include_directories(cryp3d_internal PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(cryp3d_internal PRIVATE
+    winhttp
+    bcrypt
 )
 
 target_compile_definitions(cryp3d_internal PRIVATE

@@ -49,11 +49,28 @@ mod win32_pipe {
         VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateRemoteThread, GetExitCodeThread, OpenProcess, OpenThread, QueueUserAPC,
-        WaitForSingleObject, LPTHREAD_START_ROUTINE, PAPCFUNC, PROCESS_CREATE_THREAD,
-        PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
-        THREAD_SET_CONTEXT,
+        GetExitCodeThread, OpenProcess, OpenThread, WaitForSingleObject, LPTHREAD_START_ROUTINE,
+        PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+        PROCESS_VM_WRITE, THREAD_SET_CONTEXT,
     };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateRemoteThread(
+            h_process: HANDLE,
+            lp_thread_attributes: *const c_void,
+            dw_stack_size: usize,
+            lp_start_address: LPTHREAD_START_ROUTINE,
+            lp_parameter: *mut c_void,
+            dw_creation_flags: u32,
+            lp_thread_id: *mut u32,
+        ) -> HANDLE;
+        fn QueueUserAPC(
+            pfn_apc: Option<unsafe extern "system" fn(usize)>,
+            h_thread: HANDLE,
+            dw_data: usize,
+        ) -> u32;
+    }
 
     const PIPE_NAME: &str = r"\\.\pipe\Cryp3dExecutor";
     const TARGET_EXE: &str = "RobloxPlayerBeta.exe";
@@ -282,7 +299,7 @@ mod win32_pipe {
 
         let mut te: THREADENTRY32 = unsafe { zeroed() };
         te.dwSize = size_of::<THREADENTRY32>() as u32;
-        let apc_fn: PAPCFUNC = Some(unsafe { transmute(load_lib) });
+        let apc_fn: Option<unsafe extern "system" fn(usize)> = Some(unsafe { transmute(load_lib) });
         let mut queued = 0usize;
 
         if unsafe { Thread32First(snap, &mut te) } != 0 {

@@ -1,4 +1,5 @@
 #include "executor.hpp"
+#include "env.hpp"
 #include "offsets.hpp"
 
 #include <Windows.h>
@@ -357,7 +358,8 @@ std::string handle_command(const std::string& line) {
         if (!is_executable_ptr(Offsets::Luau::luaVM_load) || !is_executable_ptr(Offsets::Task::spawn)) {
             return R"({"ok":false,"message":"luaVM_load or Task::spawn address is invalid for this process."})" "\n";
         }
-        const std::string bytecode = Luau::compile(code);
+        const std::string full_source = env::luau_env_bootstrap() + "\n" + code;
+        const std::string bytecode = Luau::compile(full_source);
         if (bytecode.empty()) {
             return R"({"ok":false,"message":"Luau::compile returned empty bytecode."})" "\n";
         }
@@ -365,6 +367,7 @@ std::string handle_command(const std::string& line) {
         if (!L) {
             return R"({"ok":false,"message":"Failed to resolve lua_State from ScriptContext."})" "\n";
         }
+        env::register_c_api_globals(L);
         auto vm_load = reinterpret_cast<FnLuaVmLoad>(Offsets::Luau::luaVM_load);
         auto task_spawn = reinterpret_cast<FnTaskSpawn>(Offsets::Task::spawn);
         const std::string chunk_name = chunk.empty() ? "@cryp3d" : ("@" + chunk);
