@@ -5,14 +5,15 @@ mod win32 {
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
     };
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
         MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+        PROCESS_VM_WRITE,
     };
 
     const MIN_USER_ADDR: usize = 0x10000;
@@ -33,6 +34,13 @@ mod win32 {
             buffer: *mut c_void,
             number_of_bytes_to_read: usize,
             number_of_bytes_read: *mut usize,
+        ) -> i32;
+        fn NtWriteVirtualMemory(
+            process_handle: HANDLE,
+            base_address: *mut c_void,
+            buffer: *const c_void,
+            number_of_bytes_to_write: usize,
+            number_of_bytes_written: *mut usize,
         ) -> i32;
     }
 
@@ -67,6 +75,7 @@ mod win32 {
         pub pid: u32,
         pub base_addr: usize,
         pub module_size: u32,
+        pub can_write: bool,
         handle: HANDLE,
     }
 
@@ -93,12 +102,21 @@ mod win32 {
             let pid = find_pid(exe_name)?
                 .ok_or_else(|| format!("{exe_name} is not running."))?;
 
+            let rw_mask = PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION | PROCESS_QUERY_INFORMATION;
+            let ro_mask = PROCESS_VM_READ | PROCESS_QUERY_INFORMATION;
+            let mut can_write = true;
             let handle = unsafe {
-                let h = OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid);
-                if (!h.is_null() && h != INVALID_HANDLE_VALUE) || !win11_mode {
-                    h
+                let h_rw = OpenProcess(rw_mask, 0, pid);
+                if !h_rw.is_null() && h_rw != INVALID_HANDLE_VALUE {
+                    h_rw
                 } else {
-                    OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+                    can_write = false;
+                    let h = OpenProcess(ro_mask, 0, pid);
+                    if (!h.is_null() && h != INVALID_HANDLE_VALUE) || !win11_mode {
+                        h
+                    } else {
+                        OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+                    }
                 }
             };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
@@ -123,6 +141,7 @@ mod win32 {
                 pid,
                 base_addr,
                 module_size,
+                can_write,
                 handle,
             };
             proc.verify_pe_header()?;
@@ -229,6 +248,40 @@ mod win32 {
                 )
             };
             status >= 0 && nt_read == out.len()
+        }
+
+        pub fn write<T: Copy>(&self, addr: usize, val: &T) -> bool {
+            if !self.can_write || !is_valid_user_ptr(addr) {
+                return false;
+            }
+            let size = size_of::<T>();
+            if addr.checked_add(size).map_or(true, |end| end > MAX_USER_ADDR) {
+                return false;
+            }
+            let mut written: usize = 0;
+            let ok = unsafe {
+                WriteProcessMemory(
+                    self.handle,
+                    addr as *mut c_void,
+                    val as *const T as *const c_void,
+                    size,
+                    &mut written,
+                )
+            };
+            if ok != 0 && written == size {
+                return true;
+            }
+            let mut nt_written: usize = 0;
+            let status = unsafe {
+                NtWriteVirtualMemory(
+                    self.handle,
+                    addr as *mut c_void,
+                    val as *const T as *const c_void,
+                    size,
+                    &mut nt_written,
+                )
+            };
+            status >= 0 && nt_written == size
         }
 
         /// Reads an MSVC `std::string` (x64, 32 bytes: 16-byte SSO buffer, size at +0x10, capacity at +0x18).

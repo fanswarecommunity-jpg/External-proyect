@@ -17,17 +17,25 @@
     "str.on": false, "str.amt": 35,
     "sky.on": false, "sky.id": "", "sky.view": "current", "sky.time": "day",
     "vis.skin": false, "cfg.preset": "", "os.mode": "",
+    "fly.on": false, "fly.speed": 35, "noclip.on": false,
+    "rage.on": false, "rage.speed": 50, "rage.tornado": false, "rage.behind": false,
+    "whitelist": [],
   };
   const RANGE = { // key: [min, max, unit]
     "aim.smooth": [1, 100, "%"], "aim.stick": [1, 100, "%"], "trig.react": [0, 500, " ms"],
     "sil.fov": [10, 360, "°"], "sil.hit": [0, 100, "%"], "dl.stick": [1, 100, "%"], "dl.react": [0, 500, " ms"],
-    "str.amt": [0, 100, "%"],
+    "str.amt": [0, 100, "%"], "fly.speed": [1, 100, "%"], "rage.speed": [1, 100, "%"],
   };
   const read = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
   const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage unavailable */ } };
-  const S = { ...DEFAULTS };
+  const S = { ...DEFAULTS, whitelist: [] };
   const apply = (src) => Object.keys(DEFAULTS).forEach((k) => {
-    if (src && typeof src[k] === typeof DEFAULTS[k]) S[k] = src[k];
+    if (!src) return;
+    if (k === "whitelist") {
+      if (Array.isArray(src[k])) S[k] = src[k].filter((x) => typeof x === "string" && x.trim().length > 0);
+    } else if (typeof src[k] === typeof DEFAULTS[k]) {
+      S[k] = src[k];
+    }
   });
   apply(read(STORE));
   const save = () => write(STORE, S);
@@ -174,6 +182,14 @@
       body: `<div class="note" style="padding-top:2px;font-size:11px">This module is still in beta and may change. This switch only changes the interface state.</div>` })
   }</div>`;
 
+  const others = col(
+    card({ icon: "bolt", title: "Movement", desc: "Flight & collision controls",
+      body: toggleRow("fly.on", "Fly", "WASD + Space/Ctrl flight") + exp("fly.on", slider("fly.speed", "Speed")) + toggleRow("noclip.on", "Noclip", "Pass through parts") })
+  ) + col(
+    card({ icon: "skull", title: "Rage Bot", desc: "Aggressive movement & spin controls", key: "rage.on", gate: false,
+      body: exp("rage.on", slider("rage.speed", "Speed") + toggleRow("rage.tornado", "Tornado", "Spin & orbit around target") + toggleRow("rage.behind", "Behind people", "Stay behind closest person")) })
+  );
+
   const executor = "";
 
   const config = col(
@@ -182,11 +198,13 @@
         <div class="fb" id="cfg-fb"></div><div class="chips" id="cfg-list"></div>` }),
     card({ icon: "folder", title: "Import Your Config", desc: "Load a .json or .c3d file into the interface",
       body: `<div class="inline"><button type="button" class="btn" id="imp-pick">${IC.upload}Choose file</button><span class="lbl" id="imp-name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No file selected</span>
-        <button type="button" class="btn primary" id="imp-go">Import</button><input type="file" id="imp-file" accept=".json,.c3d" hidden></div><div class="fb" id="imp-fb"></div>` })
+        <button type="button" class="btn primary" id="imp-go">Import</button><input type="file" id="imp-file" accept=".json,.c3d" hidden></div><div class="fb" id="imp-fb"></div>` }),
+    card({ icon: "lock", title: "Whitelist", desc: "Select a player to exclude from all features; click again to restore",
+      body: `<div class="note" id="wl-hint" style="padding:0 0 8px">Attach to Roblox to see server players.</div><div class="chk-grid" id="wl-list"></div>` })
   ) + `<div class="col"><article class="card grow"><div class="pc" id="pc"></div></article></div>`;
 
   // ---------- Mount ----------
-  const mount = { combat, players, world, visuals, executor, config };
+  const mount = { combat, players, world, visuals, others, executor, config };
   Object.entries(mount).forEach(([k, html]) => { document.getElementById(`panel-${k}`).innerHTML = html; });
 
   // ---------- Sync state -> DOM ----------
@@ -231,6 +249,7 @@
       const mode = S["os.mode"] === "win11" ? "win11" : "win10";
       osPill.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.os === mode)));
     }
+    renderWhitelist();
     renderPresetCards();
     if (invoke) invoke("sync_settings", { config: S }).catch((err) => console.error("sync_settings failed:", err));
   }
@@ -318,6 +337,49 @@
   ["dragenter", "dragover"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.add("over"); }));
   ["dragleave", "drop"].forEach((n) => drop.addEventListener(n, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
   drop.addEventListener("drop", (e) => setSkyFile(e.dataTransfer.files[0]));
+
+  // ---------- Whitelist ----------
+  let serverPlayers = [];
+  let wlAttached = false;
+  function renderWhitelist() {
+    const listEl = $("#wl-list"), hintEl = $("#wl-hint");
+    if (!listEl || !hintEl) return;
+    const wl = Array.isArray(S.whitelist) ? S.whitelist : [];
+    const seen = new Set();
+    const names = [];
+    [...serverPlayers, ...wl].forEach((n) => {
+      const k = n.toLowerCase();
+      if (!seen.has(k)) { seen.add(k); names.push(n); }
+    });
+    names.sort((a, b) => a.localeCompare(b));
+    if (!names.length) {
+      hintEl.textContent = wlAttached ? "No other players in server." : "Attach to Roblox to see server players.";
+      listEl.innerHTML = "";
+      return;
+    }
+    hintEl.textContent = wl.length ? `Whitelisted (${wl.length}): click to restore.` : "Click a player to whitelist them.";
+    listEl.innerHTML = names.map((n) => {
+      const on = wl.some((w) => w.toLowerCase() === n.toLowerCase());
+      return `<button type="button" class="chk" role="checkbox" aria-checked="${on}" data-wl="${encodeURIComponent(n)}">${n.replace(/</g, "&lt;")}</button>`;
+    }).join("");
+  }
+  window.addEventListener("cryp3d:engine-status", (e) => {
+    const eng = e.detail;
+    wlAttached = Boolean(eng && eng.attached);
+    serverPlayers = eng && Array.isArray(eng.players) ? eng.players : [];
+    renderWhitelist();
+  });
+  $("#wl-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-wl]");
+    if (!b) return;
+    const name = decodeURIComponent(b.dataset.wl);
+    const wl = Array.isArray(S.whitelist) ? [...S.whitelist] : [];
+    const idx = wl.findIndex((w) => w.toLowerCase() === name.toLowerCase());
+    if (idx >= 0) wl.splice(idx, 1);
+    else wl.push(name);
+    set("whitelist", wl);
+    renderWhitelist();
+  });
 
   // ---------- Config: save / import ----------
   // Configs are saved as .c3d files in the app config folder (Tauri); in a plain browser they fall back to localStorage.

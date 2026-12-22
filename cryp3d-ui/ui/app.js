@@ -118,6 +118,7 @@
         invoke("get_roblox_status"),
         invoke("get_engine_status").catch(() => null),
       ]);
+      window.dispatchEvent(new CustomEvent("cryp3d:engine-status", { detail: eng }));
       engineAttached = Boolean(eng && eng.attached);
 
       let state = !status.supported ? "unsupported" : status.running ? "open" : "closed";

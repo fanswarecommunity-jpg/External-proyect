@@ -9,6 +9,15 @@ pub struct EntitySnapshot {
     pub max_health: f32,
     pub head_pos: Option<Vec3>,
     pub root_pos: Option<Vec3>,
+    pub root_rot: Option<Mat3>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalCharacterSnapshot {
+    pub humanoid: Option<usize>,
+    pub root_prim: Option<usize>,
+    pub root_pos: Option<Vec3>,
+    pub parts: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -21,6 +30,8 @@ pub struct FrameSnapshot {
     pub local_neutral: bool,
     pub player_count: usize,
     pub char_count: usize,
+    pub player_names: Vec<String>,
+    pub local_char: LocalCharacterSnapshot,
     pub entities: Vec<EntitySnapshot>,
     pub obstacles: Vec<WorldObstacle>,
 }
@@ -128,6 +139,25 @@ mod reader {
             return None;
         }
         Some(pos)
+    }
+
+    fn read_part_prim_pos_rot(
+        proc: &ProcessHandle,
+        offs: &RobloxOffsets,
+        part: usize,
+    ) -> Option<(usize, Vec3, Option<Mat3>)> {
+        let prim: usize = proc.read(part + offs.basepart_primitive)?;
+        if !is_valid_user_ptr(prim) {
+            return None;
+        }
+        let pos: Vec3 = proc.read(prim + offs.primitive_position)?;
+        if !plausible_pos(pos) {
+            return None;
+        }
+        let rot = proc
+            .read::<Mat3>(prim + offs.primitive_rotation)
+            .filter(|r| r.is_finite());
+        Some((prim, pos, rot))
     }
 
     fn read_part_obstacle(
@@ -247,6 +277,8 @@ mod reader {
                 player_map.insert(pname, team_color);
             }
         }
+        let mut player_names: Vec<String> = player_map.keys().cloned().collect();
+        player_names.sort_unstable();
         let player_count = player_map.len();
 
         // Traverse Workspace via BFS up to depth 5 so nested map Folders/Models are included for WallCheck.
@@ -258,6 +290,7 @@ mod reader {
         let mut char_count = 0usize;
         let mut entities = Vec::new();
         let mut obstacles = Vec::new();
+        let mut local_char = LocalCharacterSnapshot::default();
         let solo_mode = player_map.is_empty();
         let mut visited_nodes = 0usize;
 
@@ -306,6 +339,27 @@ mod reader {
                 continue;
             };
             if local_name.as_deref() == Some(mname.as_str()) {
+                for part in read_children(proc, offs, inst) {
+                    let Some(cname) = read_class_name(proc, offs, part) else {
+                        continue;
+                    };
+                    if cname == "Humanoid" {
+                        local_char.humanoid = Some(part);
+                    } else if matches!(cname.as_str(), "Part" | "MeshPart" | "BasePart") {
+                        local_char.parts.push(part);
+                        if let Some(pname) = read_instance_name(proc, offs, part) {
+                            if pname == "HumanoidRootPart"
+                                || (local_char.root_prim.is_none()
+                                    && (pname == "Torso" || pname == "UpperTorso"))
+                            {
+                                if let Some((prim, pos, _)) = read_part_prim_pos_rot(proc, offs, part) {
+                                    local_char.root_prim = Some(prim);
+                                    local_char.root_pos = Some(pos);
+                                }
+                            }
+                        }
+                    }
+                }
                 continue;
             }
 
@@ -334,6 +388,7 @@ mod reader {
             let mut has_humanoid = false;
             let mut head_pos = None;
             let mut root_pos = None;
+            let mut root_rot = None;
             let model_children = read_children(proc, offs, inst);
 
             for &part in &model_children {
@@ -365,8 +420,11 @@ mod reader {
                     } else if pname == "HumanoidRootPart"
                         || (root_pos.is_none() && (pname == "Torso" || pname == "UpperTorso"))
                     {
-                        if let Some(pos) = read_part_pos(proc, offs, part) {
+                        if let Some((_, pos, rot)) = read_part_prim_pos_rot(proc, offs, part) {
                             root_pos = Some(pos);
+                            if rot.is_some() {
+                                root_rot = rot;
+                            }
                         }
                     }
                 }
@@ -387,6 +445,7 @@ mod reader {
                 max_health,
                 head_pos,
                 root_pos,
+                root_rot,
             });
         }
 
@@ -399,6 +458,8 @@ mod reader {
             local_neutral,
             player_count,
             char_count,
+            player_names,
+            local_char,
             entities,
             obstacles,
         })

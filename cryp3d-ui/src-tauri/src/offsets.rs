@@ -49,13 +49,24 @@ pub struct RobloxOffsets {
     // Humanoid
     pub humanoid_health_xml: usize,
     pub humanoid_max_health: usize,
+    pub humanoid_walk_speed: usize,
+    pub humanoid_platform_stand: usize,
 
     // BasePart & Primitive
     pub basepart_primitive: usize,
     pub basepart_transparency: usize,
+    pub basepart_can_collide: Option<usize>,
     pub primitive_position: usize,
     pub primitive_rotation: usize,
     pub primitive_size: usize,
+}
+
+fn opt_offset(offsets: &Value, class: &str, field: &str) -> Option<usize> {
+    offsets
+        .get(class)
+        .and_then(|c| c.get(field))
+        .and_then(|v| v.as_u64())
+        .and_then(|v| usize::try_from(v).ok())
 }
 
 fn req_offset(offsets: &Value, class: &str, field: &str) -> Result<usize, String> {
@@ -118,8 +129,11 @@ impl RobloxOffsets {
             player_camera_fov: req_offset(offsets, "Player", "CameraFieldOfView")?,
             humanoid_health_xml: req_offset(offsets, "Humanoid", "Health_XML")?,
             humanoid_max_health: req_offset(offsets, "Humanoid", "MaxHealth")?,
+            humanoid_walk_speed: req_offset(offsets, "Humanoid", "WalkSpeed")?,
+            humanoid_platform_stand: req_offset(offsets, "Humanoid", "PlatformStand")?,
             basepart_primitive: req_offset(offsets, "BasePart", "Primitive")?,
             basepart_transparency: req_offset(offsets, "BasePart", "Transparency")?,
+            basepart_can_collide: opt_offset(offsets, "BasePart", "CanCollide"),
             primitive_position: req_offset(offsets, "Primitive", "Position")?,
             primitive_rotation: req_offset(offsets, "Primitive", "Rotation")?,
             primitive_size: req_offset(offsets, "Primitive", "Size")?,

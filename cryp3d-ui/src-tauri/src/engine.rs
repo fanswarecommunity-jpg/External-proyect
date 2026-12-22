@@ -71,6 +71,25 @@ pub struct EngineConfig {
     #[serde(rename = "sky.time")]
     pub sky_time: String,
 
+    #[serde(rename = "fly.on")]
+    pub fly_on: bool,
+    #[serde(rename = "fly.speed")]
+    pub fly_speed: u8,
+    #[serde(rename = "noclip.on")]
+    pub noclip_on: bool,
+
+    #[serde(rename = "rage.on")]
+    pub rage_on: bool,
+    #[serde(rename = "rage.speed")]
+    pub rage_speed: u8,
+    #[serde(rename = "rage.tornado")]
+    pub rage_tornado: bool,
+    #[serde(rename = "rage.behind")]
+    pub rage_behind: bool,
+
+    #[serde(default)]
+    pub whitelist: Vec<String>,
+
     #[serde(rename = "os.mode")]
     pub os_mode: String,
 }
@@ -82,6 +101,7 @@ pub struct EngineStatus {
     pub pid: Option<u32>,
     pub place_id: u64,
     pub entity_count: usize,
+    pub players: Vec<String>,
     pub offsets_meta: OffsetMetadata,
     pub last_error: Option<String>,
     pub debug_summary: String,
@@ -103,6 +123,7 @@ impl EngineState {
             pid: None,
             place_id: 0,
             entity_count: 0,
+            players: Vec::new(),
             offsets_meta: offsets.meta.clone(),
             last_error: None,
             debug_summary: String::new(),
@@ -131,6 +152,7 @@ impl EngineState {
                 pid: None,
                 place_id: 0,
                 entity_count: 0,
+                players: Vec::new(),
                 offsets_meta: self.offsets.meta.clone(),
                 last_error: Some("Status lock poisoned.".into()),
                 debug_summary: String::new(),
@@ -144,6 +166,7 @@ impl EngineState {
             st.pid = None;
             st.place_id = 0;
             st.entity_count = 0;
+            st.players.clear();
             st.debug_summary.clear();
         }
     }
@@ -195,8 +218,8 @@ impl EngineState {
 mod win32_worker {
     use super::*;
     use crate::math::{
-        aim_delta, aim_delta_accum, has_line_of_sight, predict_target_pos, world_to_screen, Vec2,
-        Vec3, WorldObstacle,
+        aim_delta, aim_delta_accum, has_line_of_sight, predict_target_pos, world_to_screen, Mat3,
+        Vec2, Vec3, WorldObstacle,
     };
     use crate::memory::ProcessHandle;
     use crate::overlay::{find_target_window, EspBox, OverlayFrame, OverlayWindow};
@@ -219,15 +242,19 @@ mod win32_worker {
         last_time: Instant,
     }
 
+    fn is_key_down(vk: i32) -> bool {
+        unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+    }
+
     fn is_mode_active(mode: &str) -> bool {
         if mode == "always" {
             return true;
         }
-        unsafe { (GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0 }
+        is_key_down(VK_RBUTTON as i32)
     }
 
     fn is_lbutton_down() -> bool {
-        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+        is_key_down(VK_LBUTTON as i32)
     }
 
     fn send_mouse_move(dx: i32, dy: i32) {
@@ -388,6 +415,12 @@ mod win32_worker {
         let mut locked_target: Option<usize> = None;
         let mut aim_rem_x: f32 = 0.0;
         let mut aim_rem_y: f32 = 0.0;
+        let mut fly_pos: Option<Vec3> = None;
+        let mut was_fly = false;
+        let mut was_noclip = false;
+        let mut was_rage = false;
+        let mut tornado_angle: f32 = 0.0;
+        let mut last_frame_time = Instant::now();
 
         while running.load(Ordering::SeqCst) {
             if !proc.is_alive() {
@@ -442,28 +475,33 @@ mod win32_worker {
                     if let Ok(mut st) = status.write() {
                         st.place_id = snap.place_id;
                         st.entity_count = snap.entities.len();
+                        st.players = snap.player_names.clone();
                         if overlay.is_some() {
                             st.last_error = None;
                         }
                         st.debug_summary = format!(
-                            "os={} players={} chars={} entities={} obs={} focused={} esp={} aim={} sil={} trig={} str={} sky={} ov={}",
+                            "os={} players={} chars={} entities={} obs={} focused={} rw={} esp={} aim={} sil={} trig={} fly={} rage={} wl={} ov={}",
                             if win11_mode { "win11" } else { "win10" },
                             snap.player_count,
                             snap.char_count,
                             snap.entities.len(),
                             cached_obstacles.len(),
                             focused,
+                            proc.can_write,
                             cfg.esp_on,
                             cfg.aim_on,
                             cfg.sil_on,
                             cfg.trig_on,
-                            cfg.str_on,
-                            cfg.sky_on,
+                            cfg.fly_on,
+                            cfg.rage_on,
+                            cfg.whitelist.len(),
                             overlay.is_some()
                         );
                     }
 
                     let now = Instant::now();
+                    let frame_dt = now.duration_since(last_frame_time).as_secs_f32().clamp(0.001, 0.1);
+                    last_frame_time = now;
                     vel_map.retain(|_, v| now.duration_since(v.last_time) < Duration::from_secs(2));
 
                     let fov_deg = if cfg.sil_fov > 1.0 { cfg.sil_fov } else { 90.0 };
@@ -492,9 +530,16 @@ mod win32_worker {
                     let mut best_sil: Option<(f32, Vec2)> = None;
                     let mut best_aim_closest: Option<(usize, f32, Vec2)> = None;
                     let mut locked_aim_candidate: Option<(usize, f32, Vec2)> = None;
+                    let mut closest_enemy: Option<(f32, Vec3, Option<Mat3>)> = None;
                     let mut trigger_hit = false;
+                    let local_origin = snap.local_char.root_pos.unwrap_or(snap.cam_pos);
 
                     for ent in &snap.entities {
+                        // Whitelist check: nothing works onto whitelisted players.
+                        if cfg.whitelist.iter().any(|w| w.eq_ignore_ascii_case(&ent.name)) {
+                            continue;
+                        }
+
                         // Team check when neither player is neutral and team color is non-default (194 = Medium stone grey).
                         if !snap.local_neutral
                             && snap.local_team_color > 0
@@ -506,6 +551,10 @@ mod win32_worker {
 
                         let head_w = ent.head_pos.or(ent.root_pos).unwrap_or_default();
                         let root_w = ent.root_pos.or(ent.head_pos).unwrap_or_default();
+                        let dist_3d = local_origin.dist(root_w);
+                        if closest_enemy.map_or(true, |(best_d, _, _)| dist_3d < best_d) {
+                            closest_enemy = Some((dist_3d, root_w, ent.root_rot));
+                        }
 
                         // Update smoothed 3D velocity for Predict
                         let mut vel = Vec3::default();
@@ -718,11 +767,143 @@ mod win32_worker {
                         } else {
                             trigger_acquired_at = None;
                         }
+
+                        // ---------- Others: Fly ----------
+                        if cfg.fly_on {
+                            if let Some(hum) = snap.local_char.humanoid {
+                                proc.write(hum + offsets.humanoid_platform_stand, &1u8);
+                            }
+                            if let Some(root_prim) = snap.local_char.root_prim {
+                                let mut pos = fly_pos.or(snap.local_char.root_pos).unwrap_or_default();
+                                let mut move_dir = Vec3::default();
+                                let look = snap.cam_rot.look();
+                                let right = snap.cam_rot.right();
+                                if is_key_down(0x57) {
+                                    // W
+                                    move_dir = move_dir.add(look);
+                                }
+                                if is_key_down(0x53) {
+                                    // S
+                                    move_dir = move_dir.sub(look);
+                                }
+                                if is_key_down(0x44) {
+                                    // D
+                                    move_dir = move_dir.add(right);
+                                }
+                                if is_key_down(0x41) {
+                                    // A
+                                    move_dir = move_dir.sub(right);
+                                }
+                                if is_key_down(0x20) {
+                                    // Space
+                                    move_dir.y += 1.0;
+                                }
+                                if is_key_down(0xA2) || is_key_down(0xA0) {
+                                    // Left Ctrl / Left Shift
+                                    move_dir.y -= 1.0;
+                                }
+                                let len = move_dir.length();
+                                if len > 1e-4 {
+                                    let speed = 15.0 + (cfg.fly_speed.clamp(1, 100) as f32) * 2.5;
+                                    pos = pos.add(move_dir.scale((speed * frame_dt) / len));
+                                }
+                                if pos.is_finite() {
+                                    proc.write(root_prim + offsets.primitive_position, &pos);
+                                    fly_pos = Some(pos);
+                                }
+                            }
+                            was_fly = true;
+                        } else if was_fly {
+                            if let Some(hum) = snap.local_char.humanoid {
+                                proc.write(hum + offsets.humanoid_platform_stand, &0u8);
+                            }
+                            fly_pos = None;
+                            was_fly = false;
+                        }
+
+                        // ---------- Others: Noclip ----------
+                        if cfg.noclip_on {
+                            if let Some(cc_off) = offsets.basepart_can_collide {
+                                for &part in &snap.local_char.parts {
+                                    proc.write(part + cc_off, &0u8);
+                                }
+                            }
+                            was_noclip = true;
+                        } else if was_noclip {
+                            if let Some(cc_off) = offsets.basepart_can_collide {
+                                for &part in &snap.local_char.parts {
+                                    proc.write(part + cc_off, &1u8);
+                                }
+                            }
+                            was_noclip = false;
+                        }
+
+                        // ---------- Others: Rage bot ----------
+                        if cfg.rage_on {
+                            if let Some(hum) = snap.local_char.humanoid {
+                                let walk_speed = 16.0 + (cfg.rage_speed.clamp(1, 100) as f32 / 100.0) * 104.0;
+                                proc.write(hum + offsets.humanoid_walk_speed, &walk_speed);
+                            }
+                            if let Some(root_prim) = snap.local_char.root_prim {
+                                if cfg.rage_behind {
+                                    if let Some((_, enemy_pos, enemy_rot)) = closest_enemy {
+                                        let mut back = enemy_rot.map_or(
+                                            Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+                                            |r| Vec3 { x: r.m[2], y: 0.0, z: r.m[8] },
+                                        );
+                                        let blen = back.length();
+                                        if blen > 1e-4 {
+                                            back = back.scale(1.0 / blen);
+                                        } else {
+                                            back = Vec3 { x: 0.0, y: 0.0, z: 1.0 };
+                                        }
+                                        let target_pos = enemy_pos.add(back.scale(4.0));
+                                        if target_pos.is_finite() {
+                                            proc.write(root_prim + offsets.primitive_position, &target_pos);
+                                            if cfg.fly_on {
+                                                fly_pos = Some(target_pos);
+                                            }
+                                        }
+                                    }
+                                }
+                                if cfg.rage_tornado {
+                                    let spin_rate = 4.0 + (cfg.rage_speed.clamp(1, 100) as f32 / 100.0) * 28.0;
+                                    tornado_angle = (tornado_angle + spin_rate * frame_dt) % std::f32::consts::TAU;
+                                    let (s, c) = tornado_angle.sin_cos();
+                                    let spin_rot = Mat3 {
+                                        m: [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c],
+                                    };
+                                    proc.write(root_prim + offsets.primitive_rotation, &spin_rot);
+                                    if !cfg.rage_behind {
+                                        if let Some((_, enemy_pos, _)) = closest_enemy {
+                                            let orbit_pos = Vec3 {
+                                                x: enemy_pos.x + c * 5.0,
+                                                y: enemy_pos.y,
+                                                z: enemy_pos.z + s * 5.0,
+                                            };
+                                            if orbit_pos.is_finite() {
+                                                proc.write(root_prim + offsets.primitive_position, &orbit_pos);
+                                                if cfg.fly_on {
+                                                    fly_pos = Some(orbit_pos);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            was_rage = true;
+                        } else if was_rage {
+                            if let Some(hum) = snap.local_char.humanoid {
+                                proc.write(hum + offsets.humanoid_walk_speed, &16.0_f32);
+                            }
+                            was_rage = false;
+                        }
                     } else {
                         locked_target = None;
                         trigger_acquired_at = None;
                         aim_rem_x = 0.0;
                         aim_rem_y = 0.0;
+                        fly_pos = None;
                         if trigger_release_at.take().is_some() {
                             send_left_button(false);
                         }
