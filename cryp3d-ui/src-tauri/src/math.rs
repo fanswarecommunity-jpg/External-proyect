@@ -246,6 +246,7 @@ pub fn aim_delta_accum(
     (ix, iy)
 }
 
+#[allow(dead_code)]
 pub fn aim_delta(target: Vec2, center: Vec2, smooth_pct: u8, stick_pct: u8) -> (i32, i32) {
     let mut rx = 0.0;
     let mut ry = 0.0;
